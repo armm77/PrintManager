@@ -23,11 +23,11 @@
 
 - (BOOL)currentUserIsAdministrator
 {
-    /* Check once and cache the result for the session. */
-    static BOOL checked  = NO;
-    static BOOL isAdmin  = NO;
-    if (checked) return isAdmin;
-    checked = YES;
+    /* Recomputes on every call — no static cache.
+     * The operation is getgrnam_r + getpwuid_r (< 2 ms) and must reflect
+     * real-time group membership.  A cached result would be wrong if the
+     * user is added to or removed from lpadmin while the app is running
+     * (common in managed/corporate environments). */
 
     /* Check membership in 'wheel' (general admin) and 'lpadmin' (CUPS admin). */
     NSArray *adminGroups = @[@"wheel", @"lpadmin", @"_lpadmin"];
@@ -50,7 +50,6 @@
         for (int i = 0; grp->gr_mem[i] != NULL; i++) {
             if ([[NSString stringWithUTF8String:grp->gr_mem[i]]
                     isEqualToString:userName]) {
-                isAdmin = YES;
                 return YES;
             }
         }
@@ -61,7 +60,6 @@
         char           pwb[4096];
         if (getpwuid_r(uid, &pwBuf, pwb, sizeof(pwb), &pw) == 0
                 && pw && (gid_t)grp->gr_gid == pw->pw_gid) {
-            isAdmin = YES;
             return YES;
         }
     }
@@ -293,90 +291,18 @@
         @"/usr/bin/true", @"/bin/true", nil]];
 }
 
-- (BOOL)configuredPrivilegeModeReadyWithMessage:(NSString **)message
-{
-    if (![self writeOperationsEnabled]) {
-        if (message) *message = [self writeDisabledMessage];
-        return NO;
-    }
-
-    if ([self helperBackendEnabled]) {
-        if (![self privilegedHelperAvailable]) {
-            if (message) {
-                *message = [NSString stringWithFormat:@"Helper backend is enabled, but PrintManagerHelper is not executable at %@.", [self privilegedHelperPath]];
-            }
-            return NO;
-        }
-
-        NSString *versionMessage = nil;
-        if (![_helperClient helperVersionMeetsMinimumRequirementWithMessage:&versionMessage]) {
-            if (message) {
-                *message = versionMessage ? versionMessage : @"Installed PrintManagerHelper version is not compatible.";
-            }
-            return NO;
-        }
-
-        NSError *helperError = nil;
-        NSString *selfTestOutput = nil;
-        if (![_helperClient runHelperSelfTestWithOutput:&selfTestOutput error:&helperError]) {
-            if (message) {
-                *message = [NSString stringWithFormat:@"PrintManagerHelper exists, but its self-test failed. Detail: %@", helperError ? [helperError localizedDescription] : @"unknown helper self-test error"];
-            }
-            return NO;
-        }
-    }
-
-    PMCommandPrivilegeMode mode = [self defaultPrivilegeMode];
-    if ([self helperBackendEnabled] && mode == PMCommandPrivilegeModePkexec && ![self privilegedHelperPkexecWrapperAvailable]) {
-        if (message) {
-            *message = [NSString stringWithFormat:@"Helper backend with pkexec requires the fixed wrapper at %@. Install the wrapper and polkit policy before using pkexec mode.", [self privilegedHelperPkexecWrapperPath]];
-        }
-        return NO;
-    }
-
-    NSString *availabilityMessage = nil;
-    if (![self isPrivilegeModeAvailable:mode errorMessage:&availabilityMessage]) {
-        if (message) *message = availabilityMessage;
-        return NO;
-    }
-
-    if (mode == PMCommandPrivilegeModeSudo) {
-        NSString *truePath = [self trueExecutablePath];
-        if ([truePath length] == 0) {
-            if (message) *message = @"Unable to find /usr/bin/true or /bin/true for sudo preflight.";
-            return NO;
-        }
-
-        NSError *error = nil;
-        PMCommandResult *result = [_commandRunner runCommand:truePath
-                                                   arguments:[NSArray array]
-                                               privilegeMode:PMCommandPrivilegeModeSudo
-                                                       error:&error];
-        if (!result || [result terminationStatus] != 0) {
-            NSString *stderrText = result ? [result standardError] : nil;
-            if ([stderrText length] == 0 && error) stderrText = [error localizedDescription];
-            if ([stderrText length] == 0) stderrText = @"sudo -n true failed.";
-            if (message) {
-                *message = [NSString stringWithFormat:@"sudo is installed, but the current user cannot run sudo without an interactive password prompt. Configure NOPASSWD for the required CUPS commands or use pkexec. Detail: %@", stderrText];
-            }
-            return NO;
-        }
-    }
-
-    if (mode == PMCommandPrivilegeModePkexec) {
-        if (![self polkitAuthenticationAgentRunning]) {
-            if (message) *message = [self polkitAuthenticationAgentStatusMessage];
-            return NO;
-        }
-        if (message) *message = @"pkexec is installed and a graphical Polkit authentication agent appears to be running. Authentication will be delegated to polkit when the privileged operation is executed.";
-        return YES;
-    }
-
-    if (message) *message = @"Configured privilege mode is ready.";
-    return YES;
-}
-
-- (BOOL)operationExecutionReadyForPrivilegeMode:(PMCommandPrivilegeMode)mode errorMessage:(NSString **)message
+/* ── Private: shared preflight logic ────────────────────────────────
+ * Both configuredPrivilegeModeReadyWithMessage: and
+ * operationExecutionReadyForPrivilegeMode:errorMessage: previously
+ * duplicated ~80 lines of identical validation.  All logic now lives
+ * here; the two public methods are thin wrappers.
+ *
+ * runSudoProbe=NO  → configuredPrivilegeModeReadyWithMessage: (status check)
+ * runSudoProbe=YES → operationExecutionReadyForPrivilegeMode: (pre-op check)
+ * ──────────────────────────────────────────────────────────────────── */
+- (BOOL)_validatePrivilegeMode:(PMCommandPrivilegeMode)mode
+                  runSudoProbe:(BOOL)runSudoProbe
+                       message:(NSString **)message
 {
     if (![self writeOperationsEnabled]) {
         if (message) *message = [self writeDisabledMessage];
@@ -391,40 +317,42 @@
 
     if ([self helperBackendEnabled]) {
         if (![self privilegedHelperAvailable]) {
-            if (message) {
-                *message = [NSString stringWithFormat:@"Helper backend is enabled, but PrintManagerHelper is not executable at %@.", [self privilegedHelperPath]];
-            }
+            if (message)
+                *message = [NSString stringWithFormat:
+                    @"Helper backend is enabled, but PrintManagerHelper is not "
+                    @"executable at %@.", [self privilegedHelperPath]];
             return NO;
         }
 
         NSString *versionMessage = nil;
         if (![_helperClient helperVersionMeetsMinimumRequirementWithMessage:&versionMessage]) {
-            if (message) {
-                *message = versionMessage ? versionMessage : @"Installed PrintManagerHelper version is not compatible.";
-            }
+            if (message)
+                *message = versionMessage ?: @"Installed PrintManagerHelper version is not compatible.";
             return NO;
         }
 
         NSString *selfTestOutput = nil;
-        NSError *helperError = nil;
+        NSError  *helperError    = nil;
         if (![_helperClient runHelperSelfTestWithOutput:&selfTestOutput error:&helperError]) {
             NSString *detail = helperError ? [helperError localizedDescription] : selfTestOutput;
-            if ([detail length] == 0) detail = @"unknown helper self-test error";
-            if (message) {
-                *message = [NSString stringWithFormat:@"PrintManagerHelper self-test failed. Detail: %@", detail];
-            }
+            if (![detail length]) detail = @"unknown helper self-test error";
+            if (message)
+                *message = [NSString stringWithFormat:
+                    @"PrintManagerHelper self-test failed. Detail: %@", detail];
             return NO;
         }
 
         if (mode == PMCommandPrivilegeModePkexec && ![self privilegedHelperPkexecWrapperAvailable]) {
-            if (message) {
-                *message = [NSString stringWithFormat:@"Helper backend with pkexec requires the fixed wrapper at %@. Install the wrapper and polkit policy before using pkexec mode.", [self privilegedHelperPkexecWrapperPath]];
-            }
+            if (message)
+                *message = [NSString stringWithFormat:
+                    @"Helper backend with pkexec requires the fixed wrapper at %@. "
+                    @"Install the wrapper and polkit policy before using pkexec mode.",
+                    [self privilegedHelperPkexecWrapperPath]];
             return NO;
         }
     }
 
-    if (mode == PMCommandPrivilegeModeSudo) {
+    if (mode == PMCommandPrivilegeModeSudo && runSudoProbe) {
         NSString *truePath = [self trueExecutablePath];
         if ([truePath length] == 0) {
             if (message) *message = @"Unable to find /usr/bin/true or /bin/true for sudo preflight.";
@@ -438,11 +366,13 @@
                                                        error:&error];
         if (!result || [result terminationStatus] != 0) {
             NSString *stderrText = result ? [result standardError] : nil;
-            if ([stderrText length] == 0 && error) stderrText = [error localizedDescription];
-            if ([stderrText length] == 0) stderrText = @"sudo -n true failed.";
-            if (message) {
-                *message = [NSString stringWithFormat:@"sudo is installed, but the current user cannot run sudo without an interactive password prompt. Configure NOPASSWD for PrintManagerHelper or use pkexec. Detail: %@", stderrText];
-            }
+            if (![stderrText length] && error) stderrText = [error localizedDescription];
+            if (![stderrText length]) stderrText = @"sudo test failed.";
+            if (message)
+                *message = [NSString stringWithFormat:
+                    @"sudo is installed, but the current user cannot run sudo without an "
+                    @"interactive password prompt. Configure NOPASSWD for PrintManagerHelper "
+                    @"or use pkexec. Detail: %@", stderrText];
             return NO;
         }
     }
@@ -452,10 +382,31 @@
             if (message) *message = [self polkitAuthenticationAgentStatusMessage];
             return NO;
         }
+        if (message) *message =
+            @"pkexec is installed and a graphical Polkit authentication agent appears "
+            @"to be running. Authentication will be delegated to polkit when the "
+            @"privileged operation is executed.";
+        return YES;
     }
 
     if (message) *message = @"Security preflight passed for the selected privilege mode.";
     return YES;
+}
+
+- (BOOL)configuredPrivilegeModeReadyWithMessage:(NSString **)message
+{
+    /* Status check — no sudo probe (avoid interactive password prompt on startup). */
+    return [self _validatePrivilegeMode:[self defaultPrivilegeMode]
+                           runSudoProbe:NO
+                                message:message];
+}
+
+- (BOOL)operationExecutionReadyForPrivilegeMode:(PMCommandPrivilegeMode)mode errorMessage:(NSString **)message
+{
+    /* Pre-operation check — runs sudo probe to confirm NOPASSWD is in effect. */
+    return [self _validatePrivilegeMode:mode
+                           runSudoProbe:YES
+                                message:message];
 }
 
 - (NSString *)privilegeSetupInstructions

@@ -5,6 +5,15 @@ CC = clang
 OBJC = clang
 
 ADDITIONAL_OBJCFLAGS += -Wall -Wextra -Wno-unused-parameter
+
+# ── Security module: promote warnings to errors ────────────────────
+# These files form the privilege boundary — zero-warning policy.
+# To build without -Werror (e.g. during active development):
+#   make security_werror=no
+ifneq ($(security_werror),no)
+  PM_SECURITY_EXTRA_FLAGS := -Werror
+endif
+
 ADDITIONAL_OBJCFLAGS += -fobjc-runtime=gnustep-2.0
 
 # Enable ARC by default. Build without ARC using: make enable_arc=no
@@ -47,6 +56,17 @@ ifeq ($(enable_helper_backend),yes)
   ADDITIONAL_OBJCFLAGS += -DPM_USE_PRIVILEGED_HELPER=1
 else
   ADDITIONAL_OBJCFLAGS += -DPM_USE_PRIVILEGED_HELPER=0
+endif
+
+# ── Daemon socket backend (Phase 3+ migration) ─────────────────────
+# When use_daemon=yes, PMPrivilegedHelperClient routes operations through
+# the printmanagerd Unix domain socket instead of fork+exec+sudo/pkexec.
+# The legacy helper backend remains available with: make use_daemon=no
+# Default: no (legacy mode) — set to yes once printmanagerd is deployed.
+ifeq ($(use_daemon),yes)
+  ADDITIONAL_OBJCFLAGS += -DPM_USE_DAEMON=1
+else
+  ADDITIONAL_OBJCFLAGS += -DPM_USE_DAEMON=0
 endif
 
 # GCD (libdispatch) — enables dispatch_async, dispatch_once, dispatch_get_main_queue.

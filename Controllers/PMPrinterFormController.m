@@ -1026,6 +1026,13 @@ static NSCharacterSet *sPrinterNameForbidden(void)
             @"Printer name characters validation error");
         return NO;
     }
+    /* CUPS IPP limit: printer-name must not exceed 127 bytes (RFC 8011 §5.4.4). */
+    if ([name length] > 127) {
+        if (message) *message = NSLocalizedString(
+            @"Printer name exceeds 127 characters (CUPS limit).",
+            @"Printer name length validation error");
+        return NO;
+    }
     if ([uri length] == 0) {
         if (message) *message = NSLocalizedString(@"Device URI is required.",
                                                   @"Device URI validation error");
@@ -1754,6 +1761,13 @@ static NSCharacterSet *sPrinterNameForbidden(void)
             @"Printer name contains unsupported characters. "
             @"Use letters, numbers, dot, underscore, dash or @.",
             @"Printer name characters validation error");
+        return NO;
+    }
+    /* CUPS IPP limit: printer-name must not exceed 127 bytes (RFC 8011 §5.4.4). */
+    if ([name length] > 127) {
+        if (message) *message = NSLocalizedString(
+            @"Printer name exceeds 127 characters (CUPS limit).",
+            @"Printer name length validation error");
         return NO;
     }
     if ([uri length] == 0) {

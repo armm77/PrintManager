@@ -199,5 +199,20 @@ security-ready-check:
 validate-helper-hardening::
 	Packaging/scripts/printmanager-helper-validation-test.sh
 
+# ── test-security: validación completa del módulo de seguridad ─────
+# Ejecuta en orden:
+#   1. Validación de hardening del helper (args inválidos rechazados)
+#   2. Suite de regresión de 8 escenarios de operaciones reales
+# Uso: make test-security
+# Con helper en ruta alternativa: PRINTMANAGER_HELPER_PATH=/ruta make test-security
+.PHONY: test-security
+test-security:
+	@echo "=== PrintManager security test suite ==="
+	@echo "--- Step 1: helper argument hardening ---"
+	Packaging/scripts/printmanager-helper-validation-test.sh
+	@echo "--- Step 2: operation regression tests ---"
+	Packaging/scripts/test-security-regression.sh
+	@echo "=== All security tests passed ==="
+
 security-final-check:
 	Packaging/scripts/printmanager-security-final-check.sh

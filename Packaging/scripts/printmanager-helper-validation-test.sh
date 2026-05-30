@@ -45,11 +45,11 @@ HELPER_VERSION_OUTPUT="`"$HELPER_PATH" --version 2>/dev/null || true`"
 printf 'Installed helper version: %s
 ' "$HELPER_VERSION_OUTPUT"
 case "$HELPER_VERSION_OUTPUT" in
-  *'PrintManagerHelper 0.2'*)
+  *'PrintManagerHelper 0.3'*)
     ok "helper hardening version is installed"
     ;;
   *)
-    fail "helper hardening version 0.2 is not installed; run: make helper && sudo make install-helper"
+    fail "helper hardening version 0.3 is not installed; run: make helper && sudo make install-helper"
     ;;
 esac
 
