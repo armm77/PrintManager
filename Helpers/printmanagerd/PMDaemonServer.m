@@ -1,0 +1,318 @@
+/* PMDaemonServer.m */
+
+#import "PMDaemonServer.h"
+#import "PMDaemonDispatcher.h"
+#import "PMDaemonProtocol.h"
+
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <grp.h>
+#include <pwd.h>
+#include <unistd.h>
+#include <errno.h>
+#include <string.h>
+#include <syslog.h>
+#include <fcntl.h>
+
+/* SO_PEERCRED is Linux-specific.
+ * On platforms without it (future macOS port) we skip the credential check —
+ * the socket permissions (0660 lpadmin) are still the primary gate. */
+#if defined(__linux__)
+#  include <sys/socket.h>
+#  define PM_HAS_PEERCRED 1
+#else
+#  define PM_HAS_PEERCRED 0
+#endif
+
+/* ── Helpers ──────────────────────────────────────────────────────── */
+
+/** Returns the GID of group 'lpadmin' (or -1 if not found). */
+static gid_t lpadminGID(void)
+{
+    struct group  grpBuf;
+    struct group *grp   = NULL;
+    char          buf[4096];
+    if (getgrnam_r("lpadmin", &grpBuf, buf, sizeof(buf), &grp) == 0 && grp)
+        return grp->gr_gid;
+    /* Some distros use _lpadmin */
+    if (getgrnam_r("_lpadmin", &grpBuf, buf, sizeof(buf), &grp) == 0 && grp)
+        return grp->gr_gid;
+    return (gid_t)-1;
+}
+
+/** Returns YES if uid belongs to gid (primary or supplementary). */
+static BOOL uidInGroup(uid_t uid, gid_t gid)
+{
+    struct passwd  pwBuf;
+    struct passwd *pw   = NULL;
+    char           buf[4096];
+    if (getpwuid_r(uid, &pwBuf, buf, sizeof(buf), &pw) != 0 || !pw)
+        return NO;
+    if (pw->pw_gid == gid) return YES;
+
+    /* Check supplementary groups */
+    struct group  grpBuf;
+    struct group *grp   = NULL;
+    char          gbuf[4096];
+    for (const char *grpNames[] = {"lpadmin", "_lpadmin", "wheel", NULL},
+         **g = grpNames; *g; g++) {
+        if (getgrnam_r(*g, &grpBuf, gbuf, sizeof(gbuf), &grp) == 0 && grp
+                && grp->gr_gid == gid) {
+            for (int i = 0; grp->gr_mem[i]; i++) {
+                if (strcmp(grp->gr_mem[i], pw->pw_name) == 0) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+/* ── PMDaemonServer ──────────────────────────────────────────────── */
+
+@implementation PMDaemonServer
+{
+    int          _listenFd;
+    PMDaemonDispatcher *_dispatcher;
+}
+
+- (instancetype)init
+{
+    self = [super init];
+    if (self) {
+        _listenFd   = -1;
+        _dispatcher = [[PMDaemonDispatcher alloc] init];
+    }
+    return self;
+}
+
+- (BOOL)startWithError:(NSError **)error
+{
+    /* Ensure the directory exists */
+    NSString *socketDir = [@PM_DAEMON_SOCKET_PATH stringByDeletingLastPathComponent];
+    NSFileManager *fm   = [NSFileManager defaultManager];
+    NSError *dirError   = nil;
+    if (![fm createDirectoryAtPath:socketDir
+        withIntermediateDirectories:YES
+                         attributes:nil
+                              error:&dirError]) {
+        if (error) *error = dirError;
+        return NO;
+    }
+
+    /* Remove stale socket file if present */
+    unlink(PM_DAEMON_SOCKET_PATH);
+
+    _listenFd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (_listenFd < 0) {
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain
+                                                code:errno
+                                            userInfo:@{ NSLocalizedDescriptionKey:
+                                                [NSString stringWithFormat:
+                                                    @"socket() failed: %s", strerror(errno)] }];
+        return NO;
+    }
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, PM_DAEMON_SOCKET_PATH, sizeof(addr.sun_path) - 1);
+
+    if (bind(_listenFd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        int e = errno;
+        close(_listenFd); _listenFd = -1;
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain
+                                                code:e
+                                            userInfo:@{ NSLocalizedDescriptionKey:
+                                                [NSString stringWithFormat:
+                                                    @"bind() failed on %s: %s",
+                                                    PM_DAEMON_SOCKET_PATH, strerror(e)] }];
+        return NO;
+    }
+
+    /* Set ownership root:lpadmin and mode 0660 so only lpadmin members connect. */
+    gid_t gid = lpadminGID();
+    if (gid != (gid_t)-1)
+        chown(PM_DAEMON_SOCKET_PATH, 0, gid);
+    chmod(PM_DAEMON_SOCKET_PATH, PM_DAEMON_SOCKET_MODE);
+
+    if (listen(_listenFd, 8) < 0) {
+        int e = errno;
+        unlink(PM_DAEMON_SOCKET_PATH);
+        close(_listenFd); _listenFd = -1;
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain
+                                                code:e
+                                            userInfo:@{ NSLocalizedDescriptionKey:
+                                                [NSString stringWithFormat:
+                                                    @"listen() failed: %s", strerror(e)] }];
+        return NO;
+    }
+
+    return YES;
+}
+
+- (void)acceptOne
+{
+    if (_listenFd < 0) return;
+
+    struct sockaddr_un clientAddr;
+    socklen_t clientLen = sizeof(clientAddr);
+    int connFd = accept(_listenFd, (struct sockaddr *)&clientAddr, &clientLen);
+
+    if (connFd < 0) {
+        if (errno == EINTR) return;  /* signal received — let caller check g_running */
+        syslog(LOG_ERR, "accept() error: %s", strerror(errno));
+        return;
+    }
+
+    @autoreleasepool {
+        [self handleConnection:connFd];
+    }
+    close(connFd);
+}
+
+- (void)handleConnection:(int)connFd
+{
+    /* ── 1. Verify caller via SO_PEERCRED ────────────────────────── */
+    uid_t callerUID = (uid_t)-1;
+    pid_t callerPID = -1;
+
+#if PM_HAS_PEERCRED
+    struct ucred cred;
+    socklen_t credLen = sizeof(cred);
+    if (getsockopt(connFd, SOL_SOCKET, SO_PEERCRED, &cred, &credLen) == 0) {
+        callerUID = cred.uid;
+        callerPID = cred.pid;
+        gid_t adminGID = lpadminGID();
+        /* Allow root (uid 0) unconditionally; others must be in lpadmin. */
+        if (callerUID != 0 && adminGID != (gid_t)-1 && !uidInGroup(callerUID, adminGID)) {
+            syslog(LOG_WARNING,
+                   "rejected connection from uid=%d pid=%d (not in lpadmin)",
+                   (int)callerUID, (int)callerPID);
+            [self writeErrorResponse:connFd
+                             message:@"Unauthorized: caller is not a member of lpadmin"
+                                code:0];
+            return;
+        }
+    } else {
+        syslog(LOG_WARNING, "getsockopt(SO_PEERCRED) failed: %s", strerror(errno));
+        /* Fail closed: if we can't verify, reject. */
+        [self writeErrorResponse:connFd
+                         message:@"Cannot verify caller credentials"
+                            code:0];
+        return;
+    }
+#endif
+
+    /* ── 2. Read newline-delimited request ──────────────────────── */
+    NSMutableData *buffer = [NSMutableData dataWithCapacity:4096];
+    char chunk[4096];
+    ssize_t n;
+    BOOL foundNewline = NO;
+
+    /* Set recv timeout */
+    struct timeval tv = { .tv_sec = PM_DAEMON_RECV_TIMEOUT_SECS, .tv_usec = 0 };
+    setsockopt(connFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    while ([buffer length] < PM_DAEMON_MAX_REQUEST_BYTES) {
+        n = recv(connFd, chunk, sizeof(chunk), 0);
+        if (n <= 0) break;
+        [buffer appendBytes:chunk length:(NSUInteger)n];
+        if (memchr(chunk, '\n', (size_t)n)) { foundNewline = YES; break; }
+    }
+
+    if (!foundNewline || [buffer length] == 0) {
+        syslog(LOG_WARNING, "empty or malformed request from uid=%d pid=%d",
+               (int)callerUID, (int)callerPID);
+        [self writeErrorResponse:connFd message:@"Empty or malformed request" code:0];
+        return;
+    }
+
+    /* ── 3. Parse JSON ──────────────────────────────────────────── */
+    NSError *jsonError = nil;
+    NSDictionary *request = [NSJSONSerialization
+                             JSONObjectWithData:buffer
+                                       options:0
+                                         error:&jsonError];
+    if (![request isKindOfClass:[NSDictionary class]]) {
+        syslog(LOG_WARNING, "JSON parse error from uid=%d: %s",
+               (int)callerUID, [[jsonError localizedDescription] UTF8String]);
+        [self writeErrorResponse:connFd message:@"Invalid JSON request" code:0];
+        return;
+    }
+
+    /* ── 4. Version check ───────────────────────────────────────── */
+    NSString *version = [request objectForKey:@PMDaemonKeyVersion];
+    if (![version isEqualToString:@PM_DAEMON_PROTOCOL_VERSION]) {
+        NSString *msg = [NSString stringWithFormat:
+            @"Protocol version mismatch: daemon requires %s, got %@",
+            PM_DAEMON_PROTOCOL_VERSION, version ?: @"(none)"];
+        [self writeErrorResponse:connFd message:msg code:0];
+        return;
+    }
+
+    /* ── 5. Dispatch ────────────────────────────────────────────── */
+    syslog(LOG_INFO, "request from uid=%d pid=%d: action=%s printer=%s",
+           (int)callerUID, (int)callerPID,
+           [[request objectForKey:@PMDaemonKeyAction] UTF8String] ?: "(none)",
+           [[request objectForKey:@PMDaemonKeyPrinter] UTF8String] ?: "(none)");
+
+    NSDictionary *response = [_dispatcher dispatchRequest:request
+                                                callerUID:callerUID];
+
+    /* ── 6. Write response ─────────────────────────────────────── */
+    [self writeResponse:response toFd:connFd];
+}
+
+/* ── Response writers ──────────────────────────────────────────── */
+
+- (void)writeResponse:(NSDictionary *)response toFd:(int)fd
+{
+    NSError *err   = nil;
+    NSData  *data  = [NSJSONSerialization dataWithJSONObject:response
+                                                     options:0
+                                                       error:&err];
+    if (!data) {
+        /* Fallback plain-text error */
+        NSString *fb = @"{\"ok\":false,\"error\":\"internal serialization error\",\"code\":0,\"data\":null}\n";
+        const char *bytes = [fb UTF8String];
+        write(fd, bytes, strlen(bytes));
+        return;
+    }
+
+    NSMutableData *framed = [NSMutableData dataWithData:data];
+    const char newline    = '\n';
+    [framed appendBytes:&newline length:1];
+    write(fd, [framed bytes], [framed length]);
+}
+
+- (void)writeErrorResponse:(int)fd message:(NSString *)message code:(int)code
+{
+    NSDictionary *resp = @{
+        @"ok":    @NO,
+        @"error": message,
+        @"code":  @(code),
+        @"data":  [NSNull null],
+    };
+    [self writeResponse:resp toFd:fd];
+}
+
+- (void)stop
+{
+    if (_listenFd >= 0) {
+        close(_listenFd);
+        _listenFd = -1;
+    }
+    unlink(PM_DAEMON_SOCKET_PATH);
+}
+
+- (void)dealloc
+{
+    [self stop];
+#if !__has_feature(objc_arc)
+    [_dispatcher release];
+    [super dealloc];
+#endif
+}
+
+@end

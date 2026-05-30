@@ -1,0 +1,33 @@
+[Unit]
+Description=PrintManager privilege daemon
+Documentation=https://github.com/trunkmaster/nextspace
+# Start after the CUPS daemon — we need cupsd listening on its admin socket
+After=cups.service
+Requires=cups.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/PrintManager/printmanagerd
+Restart=on-failure
+RestartSec=2s
+
+# Run as root — required for CUPS admin operations and /etc/cups/ writes.
+# The socket /run/printmanager/cups.sock is created with mode 0660 root:lpadmin
+# so only lpadmin members can connect; no setuid needed.
+User=root
+Group=root
+
+# Runtime directory — systemd creates /run/printmanager/ before ExecStart
+RuntimeDirectory=printmanager
+RuntimeDirectoryMode=0750
+
+# Security hardening — restrict what the daemon can do beyond its purpose
+# Uncomment as the deployment matures:
+# ProtectSystem=strict
+# ReadWritePaths=/etc/cups /run/printmanager
+# PrivateTmp=yes
+# NoNewPrivileges=yes
+# CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
+
+[Install]
+WantedBy=multi-user.target
