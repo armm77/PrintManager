@@ -48,6 +48,13 @@ static BOOL PMValidPrinterName(NSString *name, NSString **error)
         if (error) *error = @"Printer name is required.";
         return NO;
     }
+    /* CUPS IPP limits printer-name to 127 bytes (RFC 8011 §5.4.4).
+     * Enforce this here so the user gets a clear validation message
+     * instead of an opaque IPP error from cupsd. */
+    if ([t length] > 127) {
+        if (error) *error = @"Printer name exceeds 127 characters (CUPS limit).";
+        return NO;
+    }
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
         @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-@"];
     if ([t rangeOfCharacterFromSet:[allowed invertedSet]].location != NSNotFound) {
