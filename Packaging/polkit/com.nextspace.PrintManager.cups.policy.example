@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>NEXTSPACE PrintManager</vendor>
+  <vendor_url>https://github.com/nextspace</vendor_url>
+
+  <!--
+    PrintManager pkexec template
+    ----------------------------
+    This file is NOT active until you install it manually:
+
+      sudo cp Packaging/polkit/com.nextspace.PrintManager.cups.policy.example \
+        /usr/share/polkit-1/actions/com.nextspace.PrintManager.cups.policy
+
+    Notes:
+    - pkexec authorizes executable paths. Adjust paths for Fedora/Debian if needed.
+    - A future dedicated helper binary is cleaner than authorizing multiple CUPS tools directly.
+    - This template keeps auth_admin so an administrator must authenticate.
+  -->
+
+  <action id="com.nextspace.PrintManager.cups.lpadmin">
+    <description>Configure printers with PrintManager</description>
+    <message>Authentication is required to create or modify printers.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/sbin/lpadmin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
+  <action id="com.nextspace.PrintManager.cups.lp">
+    <description>Print a test page with PrintManager</description>
+    <message>Authentication is required to print a test page through PrintManager.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/lp</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
+  <action id="com.nextspace.PrintManager.cups.cancel">
+    <description>Cancel print jobs with PrintManager</description>
+    <message>Authentication is required to cancel print jobs.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/cancel</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
+  <action id="com.nextspace.PrintManager.cups.cupsenable">
+    <description>Resume printers with PrintManager</description>
+    <message>Authentication is required to resume printers.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/sbin/cupsenable</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
+  <action id="com.nextspace.PrintManager.cups.cupsdisable">
+    <description>Pause printers with PrintManager</description>
+    <message>Authentication is required to pause printers.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/sbin/cupsdisable</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>

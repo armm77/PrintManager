@@ -1,0 +1,8 @@
+"CUPS Error" = "Error de CUPS";
+"No printer selected" = "No hay impresora seleccionada";
+"Default" = "Predeterminada";
+"Queue viewer will be implemented in the next phase." = "El visor de cola se implementará en la siguiente fase.";
+"Print Queue" = "Cola de impresión";
+"This first phase is read-only. Administrative CUPS operations will be enabled in a later phase." = "Esta primera fase es solo lectura. Las operaciones administrativas de CUPS se habilitarán en una fase posterior.";
+"Read Only" = "Solo lectura";
+"OK" = "Aceptar";

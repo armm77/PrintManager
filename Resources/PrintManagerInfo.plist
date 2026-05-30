@@ -1,0 +1,19 @@
+{
+  ApplicationDescription = "PrintManager frontend for CUPS.";
+	ApplicationIcon = "PrintManager.app.tiff";
+	ApplicationName = PrintManager;
+	ApplicationRelease = "0.0.1";
+	Authors = (
+		"Andres Morales",
+	);
+	Copyright = "Copyright (C) 2026";
+	CopyrightDescription = GPL;
+	FullVersionID = "0.0.1";
+	NSExecutable = PrintManager;
+	NSIcon = "PrintManager.app.tiff";
+	NSMainNibFile = "PrintManager.gorm";
+	NSPrincipalClass = NSApplication;
+	NSRole = Application;
+	URL = "https://github.com/armm77";
+
+}

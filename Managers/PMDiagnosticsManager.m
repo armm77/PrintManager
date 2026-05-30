@@ -1,0 +1,105 @@
+#import "PMDiagnosticsManager.h"
+
+@implementation PMDiagnosticsManager
+
+- (NSString *)pathForExecutableNamed:(NSString *)name
+{
+    if (![name length]) return nil;
+
+    NSArray *paths = [NSArray arrayWithObjects:
+        @"/usr/bin",
+        @"/usr/sbin",
+        @"/bin",
+        @"/sbin",
+        @"/usr/local/bin",
+        @"/usr/local/sbin",
+        @"/usr/NextSpace/bin",
+        @"/Developer/Tools",
+        nil];
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSEnumerator *enumerator = [paths objectEnumerator];
+    NSString *directory = nil;
+    while ((directory = [enumerator nextObject])) {
+        NSString *candidate = [directory stringByAppendingPathComponent:name];
+        if ([fm isExecutableFileAtPath:candidate]) {
+            return candidate;
+        }
+    }
+
+    return nil;
+}
+
+- (BOOL)resourceExistsInMainBundle:(NSString *)resourceName
+{
+    if (![resourceName length]) return NO;
+
+    NSBundle *bundle = [NSBundle mainBundle];
+    NSString *resourcePath = [bundle resourcePath];
+    if (![resourcePath length]) return NO;
+
+    NSString *candidate = [resourcePath stringByAppendingPathComponent:resourceName];
+    return [[NSFileManager defaultManager] fileExistsAtPath:candidate];
+}
+
+- (void)appendExecutable:(NSString *)name toSummary:(NSMutableString *)summary
+{
+    NSString *path = [self pathForExecutableNamed:name];
+    [summary appendFormat:@"%@: %@\n", name, path ? path : @"not found"];
+}
+
+- (void)appendResource:(NSString *)name toSummary:(NSMutableString *)summary
+{
+    [summary appendFormat:@"%@: %@\n", name, [self resourceExistsInMainBundle:name] ? @"yes" : @"no"];
+}
+
+- (NSString *)environmentDiagnosticsSummary
+{
+    NSMutableString *summary = [NSMutableString string];
+    NSBundle *bundle = [NSBundle mainBundle];
+    NSProcessInfo *processInfo = [NSProcessInfo processInfo];
+
+    [summary appendString:@"PrintManager diagnostics\n\n"];
+    [summary appendFormat:@"Process name: %@\n", [processInfo processName]];
+    [summary appendFormat:@"User: %@\n", NSUserName()];
+    [summary appendFormat:@"Home: %@\n", NSHomeDirectory()];
+    [summary appendFormat:@"Bundle path: %@\n", [bundle bundlePath]];
+    [summary appendFormat:@"Resource path: %@\n", [bundle resourcePath]];
+    [summary appendString:@"\nCUPS commands:\n"];
+    [self appendExecutable:@"lpstat" toSummary:summary];
+    [self appendExecutable:@"lpinfo" toSummary:summary];
+    [self appendExecutable:@"lpadmin" toSummary:summary];
+    [self appendExecutable:@"lp" toSummary:summary];
+    [self appendExecutable:@"cancel" toSummary:summary];
+    [self appendExecutable:@"cupsenable" toSummary:summary];
+    [self appendExecutable:@"cupsdisable" toSummary:summary];
+
+    [summary appendString:@"\nPrivilege tools:\n"];
+    [self appendExecutable:@"sudo" toSummary:summary];
+    [self appendExecutable:@"pkexec" toSummary:summary];
+
+    [summary appendString:@"\nExpected GORM resources:\n"];
+    [self appendResource:@"PrintManager.gorm" toSummary:summary];
+    [self appendResource:@"Printers.gorm" toSummary:summary];
+    [self appendResource:@"Configure.gorm" toSummary:summary];
+    [self appendResource:@"Queue.gorm" toSummary:summary];
+    [self appendResource:@"Privilege.gorm" toSummary:summary];
+
+    [summary appendString:@"\nExpected image resources:\n"];
+    [self appendResource:@"new.tiff" toSummary:summary];
+    [self appendResource:@"configure.tiff" toSummary:summary];
+    [self appendResource:@"queue.tiff" toSummary:summary];
+    [self appendResource:@"pause.tiff" toSummary:summary];
+    [self appendResource:@"continue.tiff" toSummary:summary];
+    [self appendResource:@"delete.tiff" toSummary:summary];
+    [self appendResource:@"test.tiff" toSummary:summary];
+
+    [summary appendString:@"\nHelper:\n"];
+    NSString *helperPath = @"/usr/libexec/PrintManager/PrintManagerHelper";
+    BOOL helperExecutable = [[NSFileManager defaultManager] isExecutableFileAtPath:helperPath];
+    [summary appendFormat:@"%@: %@\n", helperPath, helperExecutable ? @"executable" : @"not executable or not installed"];
+
+    return summary;
+}
+
+@end

@@ -1,0 +1,4 @@
+# Install target helper for NEXTSPACE-style /Applications deployments.
+# Usage:
+#   make
+#   make install GNUSTEP_INSTALLATION_DIR=/Applications

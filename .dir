@@ -1,0 +1,14 @@
+{
+    ShelfContents = {
+	(
+	    <*I0>,
+	    <*I0>
+	) = (
+	    "/Users/armm77/PrintManager"
+	);
+    };
+    ShelfSize = <*I76>;
+    ViewerPath = "/";
+    ViewerType = Browser;
+    ViewerWindow = "{x = 359; y = 189; width = 622; height = 422}";
+}

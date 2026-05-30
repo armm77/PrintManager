@@ -1,0 +1,57 @@
+# sudoers fragment for PrintManager / PrintManagerHelper.
+# Install manually with:
+#   sudo cp Packaging/sudoers.d/printmanager-helper.example /etc/sudoers.d/printmanager-helper
+#   sudo chmod 0440 /etc/sudoers.d/printmanager-helper
+#   sudo visudo -cf /etc/sudoers.d/printmanager-helper
+#
+# IMPORTANT:
+# - Replace armm77 with the actual administrative user, or use a restricted group.
+# - Keep the helper path exact.
+# - Only permanent CUPS config operations are listed here.
+# - Hold/Resume Job, Print Test Page run as the current user — NO sudo needed.
+
+# ── Permanent CUPS configuration operations (require root) ──────────────────
+# These operations modify the CUPS queue configuration permanently.
+Cmnd_Alias PRINTMANAGER_CREATE  = /usr/libexec/PrintManager/PrintManagerHelper create-printer *
+Cmnd_Alias PRINTMANAGER_MODIFY  = /usr/libexec/PrintManager/PrintManagerHelper modify-printer *
+Cmnd_Alias PRINTMANAGER_DELETE  = /usr/libexec/PrintManager/PrintManagerHelper delete-printer *
+
+# ── Reversible queue operations (require root on some systems) ───────────────
+# Pause/Resume Printer use cupsdisable/cupsenable which may need root.
+Cmnd_Alias PRINTMANAGER_PAUSE   = /usr/libexec/PrintManager/PrintManagerHelper pause-printer *
+Cmnd_Alias PRINTMANAGER_RESUME  = /usr/libexec/PrintManager/PrintManagerHelper resume-printer *
+
+# ── Job deletion (requires ownership or root) ────────────────────────────────
+Cmnd_Alias PRINTMANAGER_DELJOB   = /usr/libexec/PrintManager/PrintManagerHelper delete-job *
+Cmnd_Alias PRINTMANAGER_ACCEPT  = /usr/libexec/PrintManager/PrintManagerHelper accept-jobs *
+Cmnd_Alias PRINTMANAGER_REJECT  = /usr/libexec/PrintManager/PrintManagerHelper reject-jobs *
+Cmnd_Alias PRINTMANAGER_SHARED   = /usr/libexec/PrintManager/PrintManagerHelper set-shared *
+Cmnd_Alias PRINTMANAGER_PAPER    = /usr/libexec/PrintManager/PrintManagerHelper set-paper-size *
+Cmnd_Alias PRINTMANAGER_DEFAULT  = /usr/libexec/PrintManager/PrintManagerHelper set-default *
+Cmnd_Alias PRINTMANAGER_READPPD  = /usr/libexec/PrintManager/PrintManagerHelper read-ppd *
+
+# ── Aggregate alias ──────────────────────────────────────────────────────────
+Cmnd_Alias PRINTMANAGER_HELPER = \
+    PRINTMANAGER_CREATE, \
+    PRINTMANAGER_MODIFY, \
+    PRINTMANAGER_DELETE, \
+    PRINTMANAGER_PAUSE,  \
+    PRINTMANAGER_RESUME, \
+    PRINTMANAGER_DELJOB, \
+    PRINTMANAGER_ACCEPT, \
+    PRINTMANAGER_REJECT, \
+    PRINTMANAGER_SHARED, \
+    PRINTMANAGER_PAPER,  \
+    PRINTMANAGER_DEFAULT, \
+    PRINTMANAGER_READPPD
+
+# ── NOT included — these run as current user, no sudo needed ────────────────
+# Hold Job    → lp -H hold   (current user can hold own jobs)
+# Resume Job  → lp -H resume (current user can resume own jobs)
+# Test Page   → lp           (current user can submit print jobs)
+
+# User-specific rule. Replace armm77 with the actual user:
+armm77 ALL=(root) NOPASSWD: PRINTMANAGER_HELPER
+
+# Group-based rule. Uncomment only after creating/validating the group:
+# %printadmin ALL=(root) NOPASSWD: PRINTMANAGER_HELPER

@@ -1,0 +1,64 @@
+# Build defaults for Fedora/Debian + NEXTSPACE/GNUstep + clang/libobjc2.
+# The code remains source-compatible with non-ARC builds through PMMemory.h.
+
+CC = clang
+OBJC = clang
+
+ADDITIONAL_OBJCFLAGS += -Wall -Wextra -Wno-unused-parameter
+ADDITIONAL_OBJCFLAGS += -fobjc-runtime=gnustep-2.0
+
+# Enable ARC by default. Build without ARC using: make enable_arc=no
+ifeq ($(enable_arc),no)
+  ADDITIONAL_OBJCFLAGS += -DPM_BUILD_WITHOUT_ARC=1
+else
+  ADDITIONAL_OBJCFLAGS += -fobjc-arc
+endif
+
+# Administrative CUPS writes are disabled by default.
+# Enable only in a controlled test environment:
+#   make enable_cups_writes=yes
+ifeq ($(enable_cups_writes),yes)
+  ADDITIONAL_OBJCFLAGS += -DPM_ENABLE_CUPS_WRITES=1
+else
+  ADDITIONAL_OBJCFLAGS += -DPM_ENABLE_CUPS_WRITES=0
+endif
+
+# Optional privilege backend for CUPS write operations.
+# This is only used when enable_cups_writes=yes.
+# Values:
+#   make enable_cups_writes=yes cups_privilege=none
+#   make enable_cups_writes=yes cups_privilege=sudo
+#   make enable_cups_writes=yes cups_privilege=pkexec
+ifeq ($(cups_privilege),sudo)
+  ADDITIONAL_OBJCFLAGS += -DPM_CUPS_USE_SUDO=1
+else ifeq ($(cups_privilege),pkexec)
+  ADDITIONAL_OBJCFLAGS += -DPM_CUPS_USE_PKEXEC=1
+else
+  ADDITIONAL_OBJCFLAGS += -DPM_CUPS_USE_SUDO=0 -DPM_CUPS_USE_PKEXEC=0
+endif
+
+# Optional privileged helper backend. Disabled by default.
+# When enabled, administrative CUPS writes are routed through
+# /usr/libexec/PrintManager/PrintManagerHelper instead of direct lpadmin/cancel/lp.
+# Usage:
+#   make enable_cups_writes=yes enable_helper_backend=yes cups_privilege=pkexec
+#   make enable_cups_writes=yes enable_helper_backend=yes cups_privilege=sudo
+ifeq ($(enable_helper_backend),yes)
+  ADDITIONAL_OBJCFLAGS += -DPM_USE_PRIVILEGED_HELPER=1
+else
+  ADDITIONAL_OBJCFLAGS += -DPM_USE_PRIVILEGED_HELPER=0
+endif
+
+# GCD (libdispatch) — enables dispatch_async, dispatch_once, dispatch_get_main_queue.
+# Required for background threading via GCD blocks.
+# On Linux/NextSpace this is provided by libdispatch (libkqueue).
+ADDITIONAL_LDFLAGS += -ldispatch
+
+# libcups — direct CUPS API access (replaces lpstat/lpadmin/cancel subprocesses).
+# Required for PMCUPSClient. Install: apt install libcups2-dev / dnf install cups-devel
+ADDITIONAL_LDFLAGS += -lcups
+
+# cups.h include path — standard on Debian/Ubuntu/Fedora.
+# Override with: make CUPS_INCLUDE=/usr/local/include
+CUPS_INCLUDE ?= /usr/include
+ADDITIONAL_OBJCFLAGS += -I$(CUPS_INCLUDE)
