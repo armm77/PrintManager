@@ -52,6 +52,7 @@ PrintManager_HEADER_FILES = \
     Managers/PMAuditLogger.h \
     Managers/PMDiagnosticsManager.h \
     Managers/PMPrivilegedHelperClient.h \
+    Managers/PMHelperConnection.h \
     Managers/PMCUPSClient.h \
     Managers/PMPrinterManager.h \
     Managers/PMQueueManager.h \
@@ -76,6 +77,7 @@ PrintManager_OBJC_FILES = \
     Managers/PMAuditLogger.m \
     Managers/PMDiagnosticsManager.m \
     Managers/PMPrivilegedHelperClient.m \
+    Managers/PMHelperConnection.m \
     Managers/PMCUPSClient.m \
     Managers/PMPrinterManager.m \
     Managers/PMQueueManager.m \
@@ -212,6 +214,10 @@ test-security:
 	Packaging/scripts/printmanager-helper-validation-test.sh
 	@echo "--- Step 2: operation regression tests ---"
 	Packaging/scripts/test-security-regression.sh
+ifeq ($(use_daemon),yes)
+	@echo "--- Step 3: daemon integration tests ---"
+	Packaging/scripts/test-integration-daemon.sh
+endif
 	@echo "=== All security tests passed ==="
 
 security-final-check:

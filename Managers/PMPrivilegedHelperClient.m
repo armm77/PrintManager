@@ -1,5 +1,7 @@
 #import "PMPrivilegedHelperClient.h"
 #import "PMCommandResult.h"
+#import "PMHelperConnection.h"
+#import "../Helpers/printmanagerd/PMDaemonProtocol.h"
 #import "../Models/PMMemory.h"
 #import "../Models/PMErrorDomain.h"
 
@@ -226,21 +228,48 @@
 - (NSDictionary *)readPPDForPrinter:(NSString *)name
                                error:(NSError **)error
 {
-    /* Use the same privilege mode as other write operations — this ensures
-     * sudo is applied and the helper can read root-owned PPD files. */
+#if PM_USE_DAEMON
+    /* ── Daemon path: read-ppd via socket ─────────────────────── */
+    if (!_connection)
+        _connection = [[PMHelperConnection alloc] init];
+
+    NSError *connError = nil;
+    NSDictionary *response = [(PMHelperConnection *)_connection
+                              sendAction:@PMDaemonActionReadPPD
+                                 printer:name
+                                  params:nil
+                                   error:&connError];
+
+    if (!response || ![[response objectForKey:@"ok"] boolValue]) {
+        if (error) *error = connError;
+#ifdef DEBUG
+        NSLog(@"[readPPD] daemon error: %@", [connError localizedDescription]);
+#endif
+        return [NSDictionary dictionary];
+    }
+
+    NSDictionary *data = [response objectForKey:@"data"];
+    if (![data isKindOfClass:[NSDictionary class]]) return [NSDictionary dictionary];
+
+#ifdef DEBUG
+    NSLog(@"[readPPD] daemon returned keys: %@", [data allKeys]);
+#endif
+    return data;
+
+#else
+    /* ── Legacy path: subprocess ─────────────────────────────── */
     NSError *pathError = nil;
     NSString *launchPath = [self effectiveHelperLaunchPathForCurrentPrivilegeModeWithError:&pathError];
     if (![launchPath length]) {
+#ifdef DEBUG
         NSLog(@"[readPPD] no launchPath: %@", pathError);
+#endif
         if (error) *error = pathError;
         return [NSDictionary dictionary];
     }
 
-    /* Build: sudo /usr/libexec/PrintManager/PrintManagerHelper read-ppd --name <name> */
     NSArray *helperArgs = [NSArray arrayWithObjects:@"read-ppd", @"--name", name, nil];
 
-    /* Determine the effective privilege mode for reading the PPD without
-     * mutating _privilegeMode (which could race with other threads). */
     PMCommandPrivilegeMode effectiveMode = _privilegeMode;
     if (effectiveMode == PMCommandPrivilegeModeNone) {
 #if defined(PM_CUPS_USE_SUDO) && PM_CUPS_USE_SUDO
@@ -259,7 +288,6 @@
                                                arguments:helperArgs
                                            privilegeMode:effectiveMode
                                                    error:error];
-
 #ifdef DEBUG
     NSLog(@"[readPPD] status=%d stdout='%@'",
           result ? (int)[result terminationStatus] : -1,
@@ -275,22 +303,19 @@
         NSRange eq = [line rangeOfString:@"="];
         if (eq.location == NSNotFound) continue;
         NSString *key = [[line substringToIndex:eq.location]
-            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
         NSString *val = [[line substringFromIndex:NSMaxRange(eq)]
-            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if ([key length] && [val length]) {
-            /* Convert Shared=true/false to NSNumber for easy use */
-            if ([key isEqualToString:@"Shared"])
-                [ppd setObject:[NSNumber numberWithBool:
-                    [val isEqualToString:@"true"]] forKey:@"Shared"];
-            else
-                [ppd setObject:val forKey:key];
-        }
+            stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([key length] && [val length])
+            [ppd setObject:val forKey:key];
     }
 #ifdef DEBUG
     NSLog(@"[readPPD] parsed keys: %@", [ppd allKeys]);
 #endif
     return ppd;
+#endif /* PM_USE_DAEMON */
 }
 
 - (BOOL)runHelperWithArguments:(NSArray *)arguments error:(NSError **)error
@@ -298,6 +323,21 @@
 #ifdef DEBUG
     NSLog(@"[Helper] args=%@", [arguments componentsJoinedByString:@" "]);
 #endif
+
+#if PM_USE_DAEMON
+    /* ── Daemon socket path ────────────────────────────────────────
+     * Translate the argv-style argument array to a JSON request and
+     * dispatch via PMHelperConnection.  The legacy NSTask path is not
+     * used when PM_USE_DAEMON=1.
+     * ─────────────────────────────────────────────────────────────*/
+    if (!_connection)
+        _connection = [[PMHelperConnection alloc] init];
+
+    return [self runViaConnection:(PMHelperConnection *)_connection
+                    withArguments:arguments
+                            error:error];
+#else
+    /* ── Legacy NSTask path (default) ──────────────────────────── */
     NSString *launchPath = [self effectiveHelperLaunchPathForCurrentPrivilegeModeWithError:error];
     if ([launchPath length] == 0) return NO;
 
@@ -308,16 +348,75 @@
     if (!result) return NO;
 
     if ([result terminationStatus] != 0) {
-        NSString *message = [[result standardError] length] > 0 ? [result standardError] : [result standardOutput];
-        if ([message length] == 0) {
-            message = [NSString stringWithFormat:@"PrintManagerHelper failed with exit status %d", [result terminationStatus]];
-        }
-        if (error) *error = [self errorWithCode:[result terminationStatus] description:message];
+        NSString *message = [[result standardError] length] > 0
+            ? [result standardError] : [result standardOutput];
+        if ([message length] == 0)
+            message = [NSString stringWithFormat:
+                @"PrintManagerHelper failed with exit status %d",
+                [result terminationStatus]];
+        if (error) *error = [self errorWithCode:[result terminationStatus]
+                                    description:message];
+        return NO;
+    }
+    return YES;
+#endif
+}
+
+#if PM_USE_DAEMON
+/* ── argv → JSON translator ────────────────────────────────────────
+ * Converts the legacy NSArray argument format (action --flag value ...)
+ * into a JSON request dict and dispatches via PMHelperConnection.
+ *
+ * All operations that use runHelperWithArguments: pass their arguments
+ * in the form: @[action, @"--name", name, @"--flag", value, ...]
+ * This method extracts each --flag/value pair and builds the params dict.
+ * ─────────────────────────────────────────────────────────────────── */
+- (BOOL)runViaConnection:(PMHelperConnection *)conn
+           withArguments:(NSArray *)arguments
+                   error:(NSError **)error
+{
+    if ([arguments count] == 0) {
+        if (error) *error = [self errorWithCode:1 description:@"Empty arguments array"];
         return NO;
     }
 
-    return YES;
+    NSString *action = [arguments objectAtIndex:0];
+
+    /* Extract --name, --job and all other --flag value pairs */
+    NSString *printer   = nil;
+    NSString *job       = nil;
+    NSMutableDictionary *params = [NSMutableDictionary dictionary];
+
+    for (NSUInteger i = 1; i + 1 < [arguments count]; i += 2) {
+        NSString *flag = [arguments objectAtIndex:i];
+        NSString *val  = [arguments objectAtIndex:i + 1];
+
+        if ([flag isEqualToString:@"--name"])        printer                         = val;
+        else if ([flag isEqualToString:@"--job"])    job                             = val;
+        else if ([flag isEqualToString:@"--uri"])    params[@PMDaemonParamURI]        = val;
+        else if ([flag isEqualToString:@"--model"])  params[@PMDaemonParamModel]      = val;
+        else if ([flag isEqualToString:@"--location"]) params[@PMDaemonParamLocation] = val;
+        else if ([flag isEqualToString:@"--description"]) params[@PMDaemonParamDescription] = val;
+        else if ([flag isEqualToString:@"--media"])  params[@PMDaemonParamMedia]      = val;
+        else if ([flag isEqualToString:@"--value"])  params[@PMDaemonParamValue]      = val;
+        else if ([flag isEqualToString:@"--file"])   params[@PMDaemonParamFile]       = val;
+        else if ([flag isEqualToString:@"--keys"])   params[@PMDaemonParamKeys]       = val;
+    }
+
+    /* Dispatch — job actions use sendAction:job:error:, all others use printer */
+    NSDictionary *response;
+    if ([job length] > 0)
+        response = [conn sendAction:action job:job error:error];
+    else
+        response = [conn sendAction:action
+                            printer:printer
+                             params:[params count] > 0 ? params : nil
+                              error:error];
+
+    if (!response) return NO;  /* error already set by PMHelperConnection */
+    return [[response objectForKey:@"ok"] boolValue];
 }
+#endif /* PM_USE_DAEMON */
 
 - (BOOL)createPrinterWithName:(NSString *)name
                     deviceURI:(NSString *)deviceURI
@@ -420,6 +519,7 @@
 #if !__has_feature(objc_arc)
     [_commandRunner      release];
     [_helperPathOverride release];
+    [_connection         release];
     [super dealloc];
 #endif
 }

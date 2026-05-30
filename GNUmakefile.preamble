@@ -62,11 +62,14 @@ endif
 # When use_daemon=yes, PMPrivilegedHelperClient routes operations through
 # the printmanagerd Unix domain socket instead of fork+exec+sudo/pkexec.
 # The legacy helper backend remains available with: make use_daemon=no
-# Default: no (legacy mode) — set to yes once printmanagerd is deployed.
-ifeq ($(use_daemon),yes)
-  ADDITIONAL_OBJCFLAGS += -DPM_USE_DAEMON=1
-else
+#
+# DEFAULT: yes — printmanagerd is the production mode.
+# To build in legacy mode (for debugging or rollback):
+#   make use_daemon=no
+ifeq ($(use_daemon),no)
   ADDITIONAL_OBJCFLAGS += -DPM_USE_DAEMON=0
+else
+  ADDITIONAL_OBJCFLAGS += -DPM_USE_DAEMON=1
 endif
 
 # GCD (libdispatch) — enables dispatch_async, dispatch_once, dispatch_get_main_queue.

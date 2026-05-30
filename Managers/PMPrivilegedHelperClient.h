@@ -9,6 +9,9 @@ NS_ASSUME_NONNULL_BEGIN
     PMCommandRunner *_commandRunner;
     PMCommandPrivilegeMode _privilegeMode;
     NSString *_helperPathOverride;
+    /* Daemon socket client — used when PM_USE_DAEMON=1.
+     * Allocated lazily on first use; nil in legacy mode. */
+    id _connection;  /* PMHelperConnection — typed as id to avoid import in header */
 }
 
 - (void)setPrivilegeMode:(PMCommandPrivilegeMode)mode;

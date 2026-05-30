@@ -22,6 +22,7 @@ extern NSString * const PMCommandRunnerErrorDomain;
 extern NSString * const PMPrivilegedHelperClientErrorDomain;
 extern NSString * const PMAuditLoggerErrorDomain;
 extern NSString * const PMCUPSClientErrorDomain;
+extern NSString * const PMHelperConnectionErrorDomain;
 
 
 /* ------------------------------------------------------------------ */
