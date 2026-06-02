@@ -27,8 +27,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <signal.h>
+#include <sys/signal.h>
 #include <unistd.h>
 #include <syslog.h>
+#include <string.h>
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -54,10 +56,24 @@ int main(int argc, char *argv[])
             return 1;
         }
 
-        /* Clean shutdown on SIGTERM (systemd stop) and SIGINT (Ctrl-C in dev). */
-        signal(SIGTERM, handle_signal);
-        signal(SIGINT,  handle_signal);
-        signal(SIGPIPE, SIG_IGN);  /* ignore broken pipe — client disconnected */
+        /* Clean shutdown on SIGTERM (systemd stop) and SIGINT (Ctrl-C in dev).
+         * SA_RESTART makes interrupted syscalls (accept, recv) restart automatically
+         * instead of returning EINTR — important for the blocking accept() loop. */
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = handle_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;  /* no SA_RESTART for SIGTERM/SIGINT — we want to wake accept() */
+        sigaction(SIGTERM, &sa, NULL);
+        sigaction(SIGINT,  &sa, NULL);
+
+        /* SIGPIPE: ignore — client disconnected mid-write should not kill the daemon. */
+        struct sigaction sa_pipe;
+        memset(&sa_pipe, 0, sizeof(sa_pipe));
+        sa_pipe.sa_handler = SIG_IGN;
+        sigemptyset(&sa_pipe.sa_mask);
+        sa_pipe.sa_flags = 0;
+        sigaction(SIGPIPE, &sa_pipe, NULL);
 
         PMDaemonServer *server = [[PMDaemonServer alloc] init];
         NSError *startError = nil;
@@ -72,11 +88,15 @@ int main(int argc, char *argv[])
 
         syslog(LOG_NOTICE, "listening on %s", PM_DAEMON_SOCKET_PATH);
 
-        /* Main accept loop — [server acceptOne] blocks until a connection
-         * arrives, handles it synchronously, then returns.
-         * g_running is set to 0 by the signal handler. */
+        /* Main accept loop — each iteration gets its own autorelease pool.
+         * The outer @autoreleasepool drains only on exit; without inner pools
+         * Objective-C temporaries (NSString, NSDictionary, NSData) created in
+         * acceptOne accumulate until GNUstep's pool tries to drain them while
+         * libobjc2 is in an inconsistent state — causing SIGABRT on Linux. */
         while (g_running) {
-            [server acceptOne];
+            @autoreleasepool {
+                [server acceptOne];
+            }
         }
 
         [server stop];

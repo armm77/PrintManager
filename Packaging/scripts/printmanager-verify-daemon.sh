@@ -115,7 +115,11 @@ fi
 # ── lpadmin group ─────────────────────────────────────────────────
 hdr "lpadmin group"
 CURRENT_USER=$(id -un)
-if id -Gn "$CURRENT_USER" 2>/dev/null | grep -qE '\blpadmin\b|\_lpadmin\b'; then
+# Put each group on its own line and match the whole token. This avoids
+# the ERE "stray \ before _" warning (the old '\_lpadmin\b' escaped a '_'
+# that needs no escaping) and the trap that 'lpadmin' as a word never
+# matches inside '_lpadmin' since '_' is itself a word character.
+if id -Gn "$CURRENT_USER" 2>/dev/null | tr ' ' '\n' | grep -qxE 'lpadmin|_lpadmin'; then
     ok "current user ($CURRENT_USER) is in lpadmin"
 else
     warn "current user ($CURRENT_USER) is NOT in lpadmin"

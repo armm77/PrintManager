@@ -68,7 +68,14 @@
 
 - (BOOL)writeOperationsEnabled
 {
-#ifdef PM_ENABLE_CUPS_WRITES
+#if PM_USE_DAEMON
+    /* The daemon (printmanagerd) IS the privileged write path: mutations
+     * run as root inside it, after server-side validation. So when the
+     * daemon backend is built, administrative writes are enabled.
+     * PM_ENABLE_CUPS_WRITES only ever gated the legacy *in-process*
+     * lpadmin/sudo path, which is what was unsafe to leave on. */
+    return YES;
+#elif defined(PM_ENABLE_CUPS_WRITES)
     return (PM_ENABLE_CUPS_WRITES != 0);
 #else
     return NO;
@@ -334,7 +341,22 @@
     NSString *trimmedModel = [model stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
 
-#if PM_USE_PRIVILEGED_HELPER
+#if PM_USE_DAEMON
+    /* Daemon is the single privileged path: route create-printer through it.
+     * The daemon revalidates every field server-side before touching CUPS. */
+    [_privilegedHelperClient setPrivilegeMode:[self writePrivilegeMode]];
+    BOOL daemonOK = [_privilegedHelperClient createPrinterWithName:name
+                                                        deviceURI:trimmedURI
+                                                            model:trimmedModel
+                                                         location:location
+                                               printerDescription:printerDescription
+                                                            error:error];
+    [self notifyDelegateOperation:
+        NSLocalizedString(@"Create Printer", @"Privilege operation create printer")
+                        succeeded:daemonOK
+                            error:(error ? *error : nil)];
+    return daemonOK;
+#elif PM_USE_PRIVILEGED_HELPER
     [_privilegedHelperClient setPrivilegeMode:[self writePrivilegeMode]];
     return [_privilegedHelperClient createPrinterWithName:name
                                                 deviceURI:trimmedURI
@@ -385,7 +407,21 @@
     [self addOptionalString:location          flag:@"-L" toArguments:arguments];
     [self addOptionalString:printerDescription flag:@"-D" toArguments:arguments];
 
-#if PM_USE_PRIVILEGED_HELPER
+#if PM_USE_DAEMON
+    /* Daemon is the single privileged path: route modify-printer through it. */
+    [_privilegedHelperClient setPrivilegeMode:[self writePrivilegeMode]];
+    BOOL daemonOK = [_privilegedHelperClient modifyPrinterWithName:name
+                                                        deviceURI:trimmedURI
+                                                            model:trimmedModel
+                                                         location:location
+                                               printerDescription:printerDescription
+                                                            error:error];
+    [self notifyDelegateOperation:
+        NSLocalizedString(@"Modify Printer", @"Privilege operation modify printer")
+                        succeeded:daemonOK
+                            error:(error ? *error : nil)];
+    return daemonOK;
+#elif PM_USE_PRIVILEGED_HELPER
     [_privilegedHelperClient setPrivilegeMode:[self writePrivilegeMode]];
     return [_privilegedHelperClient modifyPrinterWithName:name
                                                 deviceURI:trimmedURI
@@ -421,6 +457,7 @@
 
 - (BOOL)pausePrinterWithName:(NSString *)name error:(NSError **)error
 {
+    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     BOOL ok = [_privilegedHelperClient runHelperWithArguments:
         [NSArray arrayWithObjects:@"pause-printer", @"--name", name, nil]
@@ -433,6 +470,7 @@
 
 - (BOOL)resumePrinterWithName:(NSString *)name error:(NSError **)error
 {
+    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     BOOL ok = [_privilegedHelperClient runHelperWithArguments:
         [NSArray arrayWithObjects:@"resume-printer", @"--name", name, nil]
@@ -479,6 +517,7 @@
 
 - (BOOL)setPrinterWithName:(NSString *)name paperSize:(NSString *)mediaFlag error:(NSError **)error
 {
+    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     if ([mediaFlag length] == 0) return YES;
     return [_privilegedHelperClient runHelperWithArguments:
@@ -494,6 +533,7 @@
 
 - (BOOL)setDefaultPrinterWithName:(NSString *)name error:(NSError **)error
 {
+    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     BOOL ok = [_privilegedHelperClient runHelperWithArguments:
         [NSArray arrayWithObjects:@"set-default", @"--name", name, nil]

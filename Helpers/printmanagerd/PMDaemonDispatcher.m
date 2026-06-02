@@ -11,7 +11,6 @@
 
 #include <cups/cups.h>
 #include <cups/ipp.h>
-#include <cups/ppd.h>
 #include <sys/stat.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,79 +56,189 @@ static int PDSimpleIPP(http_t *http, ipp_op_t op, NSString *printerURI)
     return (status <= IPP_STATUS_OK_EVENTS_COMPLETE) ? 0 : (int)status;
 }
 
-/* Atomic write of /etc/cups/lpoptions (mirrors PMWriteLoptionsLine in helper).
- * mode A: option != nil  → upsert "Dest name option"
- * mode B: option == nil  → replace/insert "Default name" directive */
+/* ── /etc/cups/lpoptions model ───────────────────────────────────── *
+ * lpoptions stores one line per destination:
+ *     Dest    <name> [opt=val ...]      (a non-default destination)
+ *     Default <name> [opt=val ...]      (the default destination)
+ * Options may carry quoted values with spaces (opt="a b"), so tokenising
+ * is quote-aware and option tokens are round-tripped verbatim.
+ *
+ * We parse the file into an ordered list of destinations, apply the change
+ * in memory, and re-serialise. This avoids two bugs of line-by-line edits:
+ *   • prefix matching — "Dest p1" must NOT also match "Dest p10";
+ *   • option loss — switching the default must keep every printer's options.
+ */
+
+/* Split a line into space/tab-separated tokens, keeping quoted runs whole. */
+static NSArray *PDTokenize(NSString *line)
+{
+    NSMutableArray  *tokens = [NSMutableArray array];
+    NSMutableString *cur    = [NSMutableString string];
+    BOOL inQuote = NO;
+    NSUInteger len = [line length];
+    for (NSUInteger i = 0; i < len; i++) {
+        unichar c = [line characterAtIndex:i];
+        if (c == '"') {
+            inQuote = !inQuote;
+            [cur appendFormat:@"%C", c];
+        } else if ((c == ' ' || c == '\t') && !inQuote) {
+            if ([cur length]) { [tokens addObject:[cur copy]]; [cur setString:@""]; }
+        } else {
+            [cur appendFormat:@"%C", c];
+        }
+    }
+    if ([cur length]) [tokens addObject:[cur copy]];
+    return tokens;
+}
+
+/* The option key is everything before the first '=' (or the whole token). */
+static NSString *PDTokenKey(NSString *token)
+{
+    NSRange eq = [token rangeOfString:@"="];
+    return eq.location == NSNotFound ? token : [token substringToIndex:eq.location];
+}
+
+/* Read /etc/cups/lpoptions into ordered mutable dest dicts:
+ *   { "name": NSString, "default": NSNumber(BOOL), "opts": NSMutableArray }
+ * Lines that are neither Dest nor Default are returned in *passthrough so
+ * nothing the file already contained is silently dropped. */
+static NSMutableArray *PDParseLpoptions(NSMutableArray *passthrough)
+{
+    NSMutableArray *dests = [NSMutableArray array];
+
+    FILE *fp = fopen("/etc/cups/lpoptions", "r");
+    if (!fp) return dests;                  /* no file yet → empty model */
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    rewind(fp);
+    if (sz <= 0 || sz > (4 * 1024 * 1024)) { fclose(fp); return dests; }
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) { fclose(fp); return dests; }
+    size_t n = fread(buf, 1, (size_t)sz, fp);
+    buf[n] = '\0';
+    fclose(fp);
+
+    /* Decode losslessly: UTF-8, falling back to Latin-1 (which never fails)
+     * so any existing bytes survive the round-trip instead of clobbering. */
+    NSString *text = [[NSString alloc] initWithBytes:buf length:n
+                                            encoding:NSUTF8StringEncoding];
+    if (!text)
+        text = [[NSString alloc] initWithBytes:buf length:n
+                                      encoding:NSISOLatin1StringEncoding];
+    free(buf);
+    if (!text) return dests;
+
+    for (NSString *raw in [text componentsSeparatedByString:@"\n"]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:
+                          [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([line length] == 0) continue;
+
+        NSArray  *tok  = PDTokenize(line);
+        NSString *kind = [tok count] > 0 ? [tok objectAtIndex:0] : @"";
+        BOOL isDefault = [kind isEqualToString:@"Default"];
+        BOOL isDest    = [kind isEqualToString:@"Dest"];
+        if ((!isDefault && !isDest) || [tok count] < 2) {
+            [passthrough addObject:line];   /* preserve anything unexpected */
+            continue;
+        }
+        NSMutableArray *opts = [NSMutableArray arrayWithArray:
+            [tok subarrayWithRange:NSMakeRange(2, [tok count] - 2)]];
+        [dests addObject:[NSMutableDictionary dictionaryWithObjectsAndKeys:
+            [tok objectAtIndex:1], @"name",
+            @(isDefault),          @"default",
+            opts,                  @"opts", nil]];
+    }
+    return dests;
+}
+
+/* Find a destination by exact name, or nil. */
+static NSMutableDictionary *PDFindDest(NSArray *dests, NSString *name)
+{
+    for (NSMutableDictionary *d in dests)
+        if ([[d objectForKey:@"name"] isEqualToString:name]) return d;
+    return nil;
+}
+
+/* Serialise the model and write it atomically (temp + fsync + rename),
+ * mode 0644, matching what CUPS clients expect to read. */
+static void PDWriteLpoptions(NSArray *dests, NSArray *passthrough)
+{
+    NSMutableString *out = [NSMutableString string];
+    for (NSDictionary *d in dests) {
+        [out appendString:[[d objectForKey:@"default"] boolValue] ? @"Default " : @"Dest "];
+        [out appendString:[d objectForKey:@"name"]];
+        for (NSString *t in [d objectForKey:@"opts"])
+            [out appendFormat:@" %@", t];
+        [out appendString:@"\n"];
+    }
+    for (NSString *line in passthrough)
+        [out appendFormat:@"%@\n", line];
+
+    char tmp[] = "/etc/cups/.lpoptions_XXXXXX";
+    int tfd = mkstemp(tmp);
+    if (tfd < 0) return;
+    fchmod(tfd, 0644);
+
+    const char *bytes = [out UTF8String];
+    size_t total = strlen(bytes), written = 0;
+    BOOL ok = YES;
+    while (written < total) {
+        ssize_t w = write(tfd, bytes + written, total - written);
+        if (w <= 0) { ok = NO; break; }
+        written += (size_t)w;
+    }
+    if (ok) fsync(tfd);             /* durability before the rename */
+    close(tfd);
+
+    if (ok) rename(tmp, "/etc/cups/lpoptions");
+    else    unlink(tmp);
+}
+
+/* Upsert one option (option != nil → "key=value") or switch the default
+ * (option == nil) for printerName. Drop-in replacement — same signature
+ * and same two call sites as before. */
 static void PDWriteLoptionsLine(NSString *printerName, NSString *option)
 {
-    FILE *lpopts = fopen("/etc/cups/lpoptions", "a+");
-    if (!lpopts) return;
-
-    fseek(lpopts, 0, SEEK_END);
-    long sz = ftell(lpopts);
-    rewind(lpopts);
-    char *buf = (char *)malloc((size_t)(sz + 1));
-    if (!buf) { fclose(lpopts); return; }
-    size_t n = fread(buf, 1, (size_t)sz, lpopts);
-    buf[n] = '\0';
-    fclose(lpopts);
-
-    NSString *existing = [NSString stringWithUTF8String:buf];
-    free(buf);
-    NSMutableString *result = [NSMutableString string];
+    NSMutableArray *passthrough = [NSMutableArray array];
+    NSMutableArray *dests       = PDParseLpoptions(passthrough);
 
     if (option) {
-        /* Mode A: upsert Dest line */
-        NSString *destPrefix = [NSString stringWithFormat:@"Dest %@", printerName];
-        BOOL found = NO;
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) {
-            if ([line hasPrefix:destPrefix]) {
-                NSMutableArray *parts = [NSMutableArray
-                    arrayWithArray:[line componentsSeparatedByString:@" "]];
-                NSString *optKey = [[option componentsSeparatedByString:@"="] firstObject];
-                NSString *prefix = [optKey stringByAppendingString:@"="];
-                BOOL replaced = NO;
-                for (NSUInteger i = 0; i < [parts count]; i++) {
-                    if ([[parts objectAtIndex:i] hasPrefix:prefix]) {
-                        [parts replaceObjectAtIndex:i withObject:option];
-                        replaced = YES;
-                    }
-                }
-                if (!replaced) [parts addObject:option];
-                [result appendFormat:@"%@\n", [parts componentsJoinedByString:@" "]];
-                found = YES;
-            } else if ([line length] > 0) {
-                [result appendFormat:@"%@\n", line];
+        /* Mode A — set/replace one option on this destination. */
+        NSMutableDictionary *d = PDFindDest(dests, printerName);
+        if (!d) {
+            d = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+                 printerName,            @"name",
+                 @NO,                    @"default",
+                 [NSMutableArray array], @"opts", nil];
+            [dests addObject:d];
+        }
+        NSMutableArray *opts = [d objectForKey:@"opts"];
+        NSString *key = PDTokenKey(option);
+        BOOL replaced = NO;
+        for (NSUInteger i = 0; i < [opts count]; i++) {
+            if ([PDTokenKey([opts objectAtIndex:i]) isEqualToString:key]) {
+                [opts replaceObjectAtIndex:i withObject:option];
+                replaced = YES;
+                break;
             }
         }
-        if (!found)
-            [result appendFormat:@"Dest %@ %@\n", printerName, option];
+        if (!replaced) [opts addObject:option];
     } else {
-        /* Mode B: replace Default directive */
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) {
-            if ([line hasPrefix:@"Default "]) continue;
-            if ([line length] > 0)
-                [result appendFormat:@"%@\n", line];
+        /* Mode B — make printerName the default; the previous default is
+         * demoted to a Dest line, every printer's options preserved. */
+        NSMutableDictionary *target = PDFindDest(dests, printerName);
+        if (!target) {
+            target = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+                      printerName,            @"name",
+                      @NO,                    @"default",
+                      [NSMutableArray array], @"opts", nil];
+            [dests addObject:target];
         }
-        NSString *final = [NSString stringWithFormat:@"Default %@\n%@",
-                           printerName, result];
-        result = (NSMutableString *)final;
+        for (NSMutableDictionary *d in dests)
+            [d setObject:@(d == target) forKey:@"default"];
     }
 
-    char tmpOpts[] = "/etc/cups/.lpoptions_XXXXXX";
-    int tfd = mkstemp(tmpOpts);
-    if (tfd >= 0) {
-        fchmod(tfd, 0644);
-        FILE *out = fdopen(tfd, "w");
-        if (out) {
-            fputs([result UTF8String], out);
-            fclose(out);
-            rename(tmpOpts, "/etc/cups/lpoptions");
-        } else {
-            close(tfd);
-            unlink(tmpOpts);
-        }
-    }
+    PDWriteLpoptions(dests, passthrough);
 }
 
 /* ── Response builders ─────────────────────────────────────────── */
@@ -355,27 +464,47 @@ static NSDictionary *PDIPPError(ipp_status_t st)
 
         NSString *ppdPath = [NSString stringWithFormat:
             @"/etc/cups/ppd/%@.ppd", printer];
-        ppd_file_t *ppd = ppdOpenFile([ppdPath UTF8String]);
-        if (!ppd) {
+
+        /* Read PPD as plain text — avoids ppdOpenFile/ppdFindAttr/ppdClose
+         * which are deprecated since CUPS 1.6 and break -Wdeprecated-declarations.
+         * PPD keyword lines have the form:  *Key: "Value"  or  *Key: Value */
+        NSError *readErr = nil;
+        NSString *ppdContent = [NSString stringWithContentsOfFile:ppdPath
+                                                         encoding:NSUTF8StringEncoding
+                                                            error:&readErr];
+        if (![ppdContent length]) {
             return PDErrorResponse(
-                [NSString stringWithFormat:@"PPD not found: %@", ppdPath], 0);
+                [NSString stringWithFormat:@"PPD not found or unreadable: %@ (%@)",
+                 ppdPath, [readErr localizedDescription] ?: @"unknown error"], 0);
         }
 
-        /* Requested keys — default set mirrors PrintManagerHelper read-ppd */
         NSString *keysParam = PDTrim([params objectForKey:@PMDaemonParamKeys]);
         NSArray *requestedKeys = [keysParam length] > 0
             ? [keysParam componentsSeparatedByString:@","]
             : @[@"NickName", @"ModelName", @"PCFileName", @"DefaultPageSize"];
 
+        NSMutableSet *wantedKeys = [NSMutableSet setWithCapacity:[requestedKeys count]];
+        for (NSString *k in requestedKeys)
+            [wantedKeys addObject:PDTrim(k)];
+
         NSMutableDictionary *ppdData = [NSMutableDictionary dictionary];
-        for (NSString *key in requestedKeys) {
-            NSString *trimKey = PDTrim(key);
-            ppd_attr_t *attr = ppdFindAttr(ppd, [trimKey UTF8String], NULL);
-            if (attr && attr->value)
-                [ppdData setObject:[NSString stringWithUTF8String:attr->value]
-                            forKey:trimKey];
+        for (NSString *line in [ppdContent componentsSeparatedByString:@"\n"]) {
+            if (![line hasPrefix:@"*"]) continue;
+            NSRange colon = [line rangeOfString:@":"];
+            if (colon.location == NSNotFound) continue;
+            NSString *key = [[[line substringToIndex:colon.location]
+                              substringFromIndex:1]
+                             stringByTrimmingCharactersInSet:
+                             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (![wantedKeys containsObject:key]) continue;
+            NSString *val = [[line substringFromIndex:NSMaxRange(colon)]
+                             stringByTrimmingCharactersInSet:
+                             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([val hasPrefix:@"\""] && [val hasSuffix:@"\""] && [val length] >= 2)
+                val = [val substringWithRange:NSMakeRange(1, [val length] - 2)];
+            if ([key length] > 0 && [val length] > 0)
+                [ppdData setObject:val forKey:key];
         }
-        ppdClose(ppd);
 
         syslog(LOG_INFO, "printmanagerd: read-ppd printer=%s keys=%lu",
                [printer UTF8String], (unsigned long)[ppdData count]);
@@ -390,34 +519,78 @@ static NSDictionary *PDIPPError(ipp_status_t st)
         if ([file length] == 0)
             return PDErrorResponse(@"'file' path is required for print-test-page", 0);
 
-        /* Validate the file path is a known safe test page location */
-        NSArray *allowed = @[
-            @"/tmp/printmanager-test-page",
-            @"/var/tmp/printmanager-test-page",
-        ];
-        NSString *canonical = [file stringByStandardizingPath];
+        /* Resolve '..' and symlinks, then confirm the result is inside an
+         * allowed location. Resolving BEFORE the allow-list check means a
+         * symlink planted in /tmp cannot point the print outside it. */
+        NSString *canonical = [[file stringByStandardizingPath]
+                                  stringByResolvingSymlinksInPath];
+        NSArray *allowed = @[ @"/tmp/printmanager-test-page",
+                              @"/var/tmp/printmanager-test-page",
+                              @"/usr/share/cups/data",
+                              @"/usr/local/share/cups/data" ];
         BOOL pathOK = NO;
-        for (NSString *p in allowed)
-            if ([canonical hasPrefix:p]) { pathOK = YES; break; }
-
+        for (NSString *p in allowed) {
+            if ([canonical isEqualToString:p]) { pathOK = YES; break; }
+            NSString *dir = [p hasSuffix:@"/"] ? p : [p stringByAppendingString:@"/"];
+            if ([canonical hasPrefix:dir]) { pathOK = YES; break; }
+        }
         if (!pathOK)
-            return PDErrorResponse(
-                [NSString stringWithFormat:
-                    @"Test page path '%@' is not allowed. "
-                    @"Use /tmp/printmanager-test-page.", canonical], 0);
+            return PDErrorResponse(@"Test page path is outside allowed locations.", 0);
 
-        if (![[NSFileManager defaultManager] fileExistsAtPath:canonical])
+        /* Open WITHOUT following a final-component symlink and confirm a
+         * regular file — this closes the check->use race in world-writable
+         * /tmp. We stream the bytes from our own fd, so cupsd never receives
+         * the path and cannot re-open (re-follow) it. (Hardlink-to-secret is
+         * blocked by the kernel's fs.protected_hardlinks, on by default on
+         * Debian 13 / Fedora 43.) */
+        int fd = open([canonical fileSystemRepresentation],
+                      O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0)
             return PDErrorResponse(
-                [NSString stringWithFormat:@"Test page file not found: %@", canonical], 0);
+                @"Cannot open test page (missing, or path is a symlink)", 0);
+        struct stat stbuf;
+        if (fstat(fd, &stbuf) != 0 || !S_ISREG(stbuf.st_mode)) {
+            close(fd);
+            return PDErrorResponse(@"Test page is not a regular file", 0);
+        }
 
         http_t *http = PDOpenCUPS();
-        if (!http) return PDErrorResponse(@"Cannot connect to cupsd", 0);
-        int jobID = cupsPrintFile2(http, [printer UTF8String],
-                                   [canonical UTF8String],
-                                   "PrintManager Test Page",
-                                   0, NULL);
+        if (!http) { close(fd); return PDErrorResponse(@"Cannot connect to cupsd", 0); }
+
+        int jobID = cupsCreateJob(http, [printer UTF8String],
+                                  "PrintManager Test Page", 0, NULL);
+        if (jobID <= 0) {
+            ipp_status_t e = cupsLastError();
+            close(fd); httpClose(http);
+            return PDIPPError(e);
+        }
+
+        /* CUPS_FORMAT_AUTO lets cupsd sniff the document type. */
+        if (cupsStartDocument(http, [printer UTF8String], jobID, "test-page",
+                              CUPS_FORMAT_AUTO, 1) != HTTP_STATUS_CONTINUE) {
+            close(fd); httpClose(http);
+            return PDErrorResponse(@"cupsd rejected the test-page document", 0);
+        }
+
+        char rbuf[8192];
+        ssize_t rn;
+        BOOL streamOK = YES;
+        while ((rn = read(fd, rbuf, sizeof(rbuf))) > 0) {
+            if (cupsWriteRequestData(http, rbuf, (size_t)rn) != HTTP_STATUS_CONTINUE) {
+                streamOK = NO;
+                break;
+            }
+        }
+        if (rn < 0) streamOK = NO;      /* read error */
+        close(fd);
+
+        ipp_status_t fin = cupsFinishDocument(http, [printer UTF8String]);
         httpClose(http);
-        if (jobID <= 0) return PDIPPError(cupsLastError());
+
+        if (!streamOK)
+            return PDErrorResponse(@"Failed streaming test page to CUPS", 0);
+        if (fin > IPP_STATUS_OK_EVENTS_COMPLETE)
+            return PDIPPError(fin);
         return PDOKResponseWithData(@{ @"job_id": @(jobID) });
     }
 

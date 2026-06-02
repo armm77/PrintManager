@@ -1,12 +1,15 @@
-# GNUmakefile — PrintManagerHelper privileged command helper
+# GNUmakefile — printmanagerd privilege daemon
+#
+# Builds as a command-line tool (no GUI) that runs as root under systemd.
+# Links against libcups for direct IPP access.
+#
+# Usage:
+#   make              — build
+#   sudo make install — install to /usr/libexec/PrintManager/printmanagerd (chmod 0755, no setuid)
+#   make clean        — remove build artifacts
 
 GNUSTEP_INSTALLATION_DOMAIN = LOCAL
 
-# When running `sudo make install`, sudo commonly clears the user's
-# GNUSTEP_MAKEFILES environment variable.  If that happens,
-# `include $(GNUSTEP_MAKEFILES)/common.make` expands to `/common.make`
-# and the install fails.  Try common GNUstep/NEXTSPACE locations before
-# stopping with a clear error.
 ifeq ($(strip $(GNUSTEP_MAKEFILES)),)
 GNUSTEP_MAKEFILES := $(firstword $(wildcard \
   /usr/NextSpace/System/Library/Makefiles \
@@ -18,43 +21,56 @@ GNUSTEP_MAKEFILES := $(firstword $(wildcard \
 endif
 
 ifeq ($(strip $(GNUSTEP_MAKEFILES)),)
-$(error GNUSTEP_MAKEFILES is not set and common.make was not found. Source your GNUstep/NEXTSPACE environment first or run: sudo -E make install)
+$(error GNUSTEP_MAKEFILES is not set. Source your GNUstep/NEXTSPACE environment first.)
 endif
 
 include $(GNUSTEP_MAKEFILES)/common.make
 
 .DEFAULT_GOAL := all
 
-TOOL_NAME = PrintManagerHelper
-PrintManagerHelper_OBJC_FILES = PrintManagerHelper.m
+TOOL_NAME = printmanagerd
 
-# libcups — needed for direct IPP write operations in the helper.
-PrintManagerHelper_LDFLAGS = -lcups
+printmanagerd_OBJC_FILES = \
+    main.m \
+    PMDaemonServer.m \
+    PMDaemonDispatcher.m \
+    PMDaemonValidation.m
 
-# Privileged install path — requires root
-HELPER_INSTALL_DIR = /usr/libexec/PrintManager
-HELPER_BINARY      = $(HELPER_INSTALL_DIR)/PrintManagerHelper
+printmanagerd_HEADER_FILES = \
+    PMDaemonProtocol.h \
+    PMDaemonServer.h \
+    PMDaemonDispatcher.h \
+    PMDaemonValidation.h
 
--include ../../GNUmakefile.preamble
+printmanagerd_LDFLAGS = -lcups
+
+# Enable ARC
+ADDITIONAL_OBJCFLAGS += -fobjc-arc -fobjc-runtime=gnustep-2.0
+ADDITIONAL_OBJCFLAGS += -Wall -Wextra -Wno-unused-parameter -Werror
+# _GNU_SOURCE is required for SO_PEERCRED / struct ucred on Linux.
+ADDITIONAL_OBJCFLAGS += -D_GNU_SOURCE
+
+DAEMON_INSTALL_DIR = /usr/libexec/PrintManager
+DAEMON_BINARY      = $(DAEMON_INSTALL_DIR)/printmanagerd
+SERVICE_INSTALL_DIR = /etc/systemd/system
+SERVICE_FILE        = printmanagerd.service
+
 include $(GNUSTEP_MAKEFILES)/tool.make
 
 before-install::
-	@echo "Creating helper install directory: $(HELPER_INSTALL_DIR)"
-	@mkdir -p "$(HELPER_INSTALL_DIR)"
+	@mkdir -p "$(DAEMON_INSTALL_DIR)"
 
 after-install::
-	@echo "Installing privileged helper to $(HELPER_BINARY)"
-	@BINARY=$$(find obj -name PrintManagerHelper -type f 2>/dev/null | head -1); \
+	@BINARY=$$(find obj -name printmanagerd -type f 2>/dev/null | head -1); \
 	if [ -z "$$BINARY" ]; then \
 	    echo "ERROR: compiled binary not found in obj/"; exit 1; \
 	fi; \
-	install -m 0755 "$$BINARY" "$(HELPER_BINARY)" && \
-	chown root:root "$(HELPER_BINARY)" && \
-	echo "Helper installed (no setuid): $$(ls -la $(HELPER_BINARY))"
+	install -m 0755 "$$BINARY" "$(DAEMON_BINARY)" && \
+	chown root:root "$(DAEMON_BINARY)" && \
+	echo "Daemon installed: $$(ls -la $(DAEMON_BINARY))"
 	@echo ""
-	@echo "NOTE: setuid bit removed (was 4755, now 0755)."
-	@echo "      The helper now runs as the calling user's uid."
-	@echo "      Privileged CUPS operations are handled by printmanagerd."
-	@echo "      To install the daemon: cd Helpers/printmanagerd && sudo make install"
-
--include ../../GNUmakefile.postamble
+	@echo "NOTE: no setuid bit — the daemon runs as root via systemd, not setuid."
+	@echo "Install the systemd unit with:"
+	@echo "  sudo cp $(SERVICE_FILE) $(SERVICE_INSTALL_DIR)/"
+	@echo "  sudo systemctl daemon-reload"
+	@echo "  sudo systemctl enable --now printmanagerd"

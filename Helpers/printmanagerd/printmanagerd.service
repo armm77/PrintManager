@@ -17,17 +17,55 @@ RestartSec=2s
 User=root
 Group=root
 
-# Runtime directory — systemd creates /run/printmanager/ before ExecStart
+# Runtime directory — systemd creates /run/printmanager/ before ExecStart.
+#
+# 0755 (NOT 0750): the directory only needs to be TRAVERSABLE so that an
+# lpadmin member can reach the socket inside it. The socket itself is the
+# access gate (0660 root:lpadmin). With 0750 owned by root:root, lpadmin
+# users are "other" on this directory and cannot enter it — the socket is
+# then unreachable even after `usermod -aG lpadmin <user>`, which is the
+# real cause of the verify script's "socket not found" FAIL.
 RuntimeDirectory=printmanager
-RuntimeDirectoryMode=0750
+RuntimeDirectoryMode=0755
 
-# Security hardening — restrict what the daemon can do beyond its purpose
-# Uncomment as the deployment matures:
-# ProtectSystem=strict
-# ReadWritePaths=/etc/cups /run/printmanager
+# ── Security hardening (safe to enable now) ───────────────────────────
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/cups /run/printmanager
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# Only the families the daemon needs: AF_UNIX for its own socket and the
+# cupsd domain socket; AF_INET/AF_INET6 in case cupsd is reached over TCP.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# ── Enable one at a time, AFTER testing on Debian 13 + Fedora 43 ──────
+# These can interact badly with the GNUstep/libobjc2 runtime or with the
+# current test-page design, so verify the daemon still starts and that
+# create / set-paper-size / print-test-page all work before committing.
+#
+# CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+#   The daemon runs as root but only needs CAP_CHOWN (to set the socket
+#   group to lpadmin) plus DAC for /etc/cups. Tighten toward CAP_CHOWN alone.
+#
+# SystemCallFilter=@system-service
+# SystemCallErrorNumber=EPERM
+#   Usually fine; confirm libcups/GNUstep don't trip it.
+#
+# MemoryDenyWriteExecute=yes
+#   Can break libffi closures used by some Foundation/runtime paths. Test.
+#
 # PrivateTmp=yes
-# NoNewPrivileges=yes
-# CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
+#   DO NOT enable with the current test-page flow: the app writes the test
+#   page to /tmp/printmanager-test-page and asks the daemon to print it.
+#   PrivateTmp gives the daemon its own /tmp (and /var/tmp), so it would not
+#   see the app's file. Enable only after the daemon generates its own page.
 
 [Install]
 WantedBy=multi-user.target

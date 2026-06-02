@@ -1,5 +1,11 @@
 /* PMDaemonServer.m */
 
+/* _GNU_SOURCE is required on Linux for SO_PEERCRED / struct ucred.
+ * Must be defined before any system header is included. */
+#ifndef _GNU_SOURCE
+#  define _GNU_SOURCE
+#endif
+
 #import "PMDaemonServer.h"
 #import "PMDaemonDispatcher.h"
 #import "PMDaemonProtocol.h"
@@ -52,11 +58,13 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
         return NO;
     if (pw->pw_gid == gid) return YES;
 
-    /* Check supplementary groups */
+    /* Check supplementary groups. Only lpadmin/_lpadmin are authorised;
+     * the gid passed in is already lpadmin's (from lpadminGID), so this
+     * loop confirms membership via the group's member list. */
     struct group  grpBuf;
     struct group *grp   = NULL;
     char          gbuf[4096];
-    for (const char *grpNames[] = {"lpadmin", "_lpadmin", "wheel", NULL},
+    for (const char *grpNames[] = {"lpadmin", "_lpadmin", NULL},
          **g = grpNames; *g; g++) {
         if (getgrnam_r(*g, &grpBuf, gbuf, sizeof(gbuf), &grp) == 0 && grp
                 && grp->gr_gid == gid) {
@@ -88,16 +96,28 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
 
 - (BOOL)startWithError:(NSError **)error
 {
-    /* Ensure the directory exists */
+    /* Ensure the runtime directory exists.
+     * systemd creates /run/printmanager/ via RuntimeDirectory= before ExecStart,
+     * so createDirectoryAtPath: may fail with EEXIST — that is not an error. */
     NSString *socketDir = [@PM_DAEMON_SOCKET_PATH stringByDeletingLastPathComponent];
     NSFileManager *fm   = [NSFileManager defaultManager];
     NSError *dirError   = nil;
-    if (![fm createDirectoryAtPath:socketDir
-        withIntermediateDirectories:YES
-                         attributes:nil
-                              error:&dirError]) {
-        if (error) *error = dirError;
-        return NO;
+    BOOL dirOK = [fm createDirectoryAtPath:socketDir
+               withIntermediateDirectories:YES
+                                attributes:nil
+                                     error:&dirError];
+    if (!dirOK) {
+        /* EEXIST (directory already exists) is fine — systemd pre-created it. */
+        BOOL alreadyExists = ([dirError.domain isEqualToString:NSPOSIXErrorDomain]
+                              && dirError.code == EEXIST)
+                          || [fm fileExistsAtPath:socketDir];
+        if (!alreadyExists) {
+            syslog(LOG_ERR, "cannot create socket directory %s: %s",
+                   [socketDir UTF8String],
+                   [[dirError localizedDescription] UTF8String]);
+            if (error) *error = dirError;
+            return NO;
+        }
     }
 
     /* Remove stale socket file if present */
@@ -266,6 +286,23 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
 
 /* ── Response writers ──────────────────────────────────────────── */
 
+/* write(2) may return fewer bytes than requested (short write) on a
+ * socket once the send buffer fills — a large read-ppd reply will not go
+ * out in one call. Loop until everything is written so the client never
+ * sees a truncated JSON line. EINTR is retried; a real error stops. */
+static BOOL writeAll(int fd, const void *buf, size_t len)
+{
+    const char *p = (const char *)buf;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, p + off, len - off);
+        if (w > 0) { off += (size_t)w; continue; }
+        if (w < 0 && errno == EINTR) continue;
+        return NO;                      /* EPIPE, etc. — client gone */
+    }
+    return YES;
+}
+
 - (void)writeResponse:(NSDictionary *)response toFd:(int)fd
 {
     NSError *err   = nil;
@@ -276,14 +313,14 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
         /* Fallback plain-text error */
         NSString *fb = @"{\"ok\":false,\"error\":\"internal serialization error\",\"code\":0,\"data\":null}\n";
         const char *bytes = [fb UTF8String];
-        write(fd, bytes, strlen(bytes));
+        writeAll(fd, bytes, strlen(bytes));
         return;
     }
 
     NSMutableData *framed = [NSMutableData dataWithData:data];
     const char newline    = '\n';
     [framed appendBytes:&newline length:1];
-    write(fd, [framed bytes], [framed length]);
+    writeAll(fd, [framed bytes], [framed length]);
 }
 
 - (void)writeErrorResponse:(int)fd message:(NSString *)message code:(int)code

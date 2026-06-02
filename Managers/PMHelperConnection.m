@@ -147,7 +147,6 @@ static NSError *PMHCError(NSInteger code, NSString *desc)
     /* ── 4. Receive newline-delimited response ──────────────────── */
     NSMutableData *buffer = [NSMutableData dataWithCapacity:4096];
     char chunk[4096];
-    BOOL foundNewline = NO;
 
     while ([buffer length] < PM_DAEMON_MAX_RESPONSE_BYTES) {
         ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
@@ -166,7 +165,8 @@ static NSError *PMHCError(NSInteger code, NSString *desc)
         }
         if (n == 0) break;  /* connection closed cleanly */
         [buffer appendBytes:chunk length:(NSUInteger)n];
-        if (memchr(chunk, '\n', (size_t)n)) { foundNewline = YES; break; }
+        /* A newline terminates the framed response. */
+        if (memchr(chunk, '\n', (size_t)n)) break;
     }
     close(fd);
 
