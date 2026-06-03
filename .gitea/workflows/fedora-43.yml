@@ -28,7 +28,7 @@ jobs:
 
     - name: Build core libraries
       run: |
-        git clone http://git.armm.com/armm77/nextspace.git
+        git clone http://192.168.88.10:3000/armm77/nextspace 
         cd nextspace/Packaging/Sources
         sudo ./0_build_libdispatch.sh
         sudo ./1_build_libcorefoundation.sh
