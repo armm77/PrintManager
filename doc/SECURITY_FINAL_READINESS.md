@@ -1,57 +1,51 @@
 # PrintManager Security Final Readiness
 
-This phase adds a single final security readiness check that chains the helper, security, hardening and reporting validations already created in earlier phases.
+A single final readiness check before using the application against the live
+daemon backend.
 
 ## Command
 
 ```sh
-make security-final-check
+./Packaging/scripts/printmanager-verify-daemon.sh
 ```
 
-The check runs:
-
-```sh
-Packaging/scripts/printmanager-helper-verify.sh
-Packaging/scripts/printmanager-security-verify.sh
-Packaging/scripts/printmanager-helper-validation-test.sh
-Packaging/scripts/printmanager-security-mode-report.sh
-```
+This verifies the complete privileged path in one pass: the daemon binary
+(non-setuid), the socket (`/run/printmanager/cups.sock`, mode `0660`,
+`root:lpadmin`), the systemd service state (active + enabled), daemon
+connectivity (`ping`), and the current user's `lpadmin` membership.
 
 ## Expected result
 
 ```text
-OK: PrintManager security layer is ready for controlled app testing.
+All checks passed. printmanagerd is correctly installed.
 ```
 
 ## If it fails
 
-Run:
+```sh
+# (Re)install and enable the daemon, then re-verify:
+sudo ./Packaging/scripts/printmanager-install-daemon.sh
+./Packaging/scripts/printmanager-verify-daemon.sh
+
+# If the only failure is lpadmin membership:
+sudo usermod -aG lpadmin <user>     # then log out and back in
+```
+
+Inspect the daemon's own logs when diagnosing a failure:
 
 ```sh
-make helper-clean
-make helper
-sudo make install-helper
-make validate-helper-hardening
-make verify-security
-make security-final-check
+sudo journalctl -u printmanagerd -f
 ```
 
-## App build profiles after success
+## After success
 
-For sudo based testing:
+Build and run the application normally:
 
 ```sh
-make build-helper-sudo
+make clean && make
 ```
 
-For polkit/pkexec based testing:
-
-```sh
-make build-helper-pkexec
-```
-
-The application should continue to use `Privilege.gorm` before every administrative operation. The helper remains outside the application bundle at:
-
-```text
-/usr/libexec/PrintManager/PrintManagerHelper
-```
+Administrative operations are dispatched straight to `printmanagerd` — there is
+no privilege-selection dialog and no setuid helper. The daemon authenticates the
+caller (lpadmin via SO_PEERCRED), re-validates every request, and performs the
+CUPS operation as root.

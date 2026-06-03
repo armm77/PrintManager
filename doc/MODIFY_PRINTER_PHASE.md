@@ -11,8 +11,11 @@ This phase stops work on Create Printer and focuses Configure.gorm on Modify Pri
 - Create-only controls such as Type/model selection and Access are disabled in modify mode.
 - `OK`/`Apply` uses the existing security flow and calls `PrinterManager modifyPrinterWithName:deviceURI:model:location:descriptor:error:`.
 
-## Recommended build for controlled testing
+## Build and run
 
 ```sh
-make build-helper-sudo
+make clean && make
 ```
+
+Modify operations are dispatched to the `printmanagerd` daemon; no special build
+profile or privilege dialog is involved.

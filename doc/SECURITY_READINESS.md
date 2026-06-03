@@ -10,11 +10,11 @@ The action summarizes:
 
 - whether CUPS write operations are enabled at compile time
 - selected administrative backend: direct CUPS or privileged helper
-- selected privilege mode: current user, sudo or pkexec
+- privileged backend: printmanagerd daemon (Unix socket)
 - helper installation state
 - helper minimum version compatibility
 - helper self-test
-- pkexec wrapper and graphical Polkit agent state when pkexec is selected
+- daemon socket presence and permissions (/run/printmanager/cups.sock, 0660 root:lpadmin)
 - final result: ready/not ready for controlled GUI testing
 
 This is separate from `Security Status...`:

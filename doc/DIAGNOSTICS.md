@@ -24,10 +24,10 @@ The controller also autowires common titles at runtime.
 - Application bundle path
 - Application resource path
 - CUPS command availability
-- `sudo` and `pkexec` availability
+- lpadmin group membership of the current user
 - Expected `.gorm` resources in the bundle
 - Expected `.tiff` resources in the bundle
-- Helper executability at `/usr/libexec/PrintManager/PrintManagerHelper`
+- printmanagerd socket reachability at `/run/printmanager/cups.sock`
 
 ## Safety
 

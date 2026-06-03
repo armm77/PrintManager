@@ -2,6 +2,16 @@
 
 Este documento reemplaza los archivos `PHASE*.md` separados. Resume el estado acumulado del proyecto hasta la fase actual.
 
+> **⚠️ ARQUITECTURA ACTUAL (leer primero).**
+> Este es un **registro histórico**. Las fases 24–51 describen una arquitectura
+> de *helper* privilegiado con `sudo`/`pkexec`/`polkit`/`sudoers` y perfiles de
+> build (`make build-helper-*`, `cups_privilege=...`) que **fue retirada por
+> completo** (ver «Fase 60» al final). Los comandos, rutas y documentos que esas
+> fases mencionan **ya no existen**. El modelo vigente es un **único backend
+> privilegiado: el daemon `printmanagerd`** sobre un socket Unix, sin helper
+> setuid, sin sudo y sin pkexec. Para la arquitectura y el despliegue actuales,
+> consulta el `README.md` raíz y `doc/SECURITY_READINESS.md`.
+
 ## Objetivo del proyecto
 
 PrintManager es una aplicación Objective-C para GNUstep/NEXTSPACE inspirada en el PrintManager de OPENSTEP. La interfaz se suministra mediante GORM y la aplicación actúa como frontend para CUPS en sistemas Unix/Linux.
@@ -694,3 +704,46 @@ The readiness report gives a direct ready/not-ready decision for controlled GUI 
 - If the table is not inside an `NSScrollView`, one is created at runtime.
 - Horizontal scrolling is disabled; vertical scrolling is enabled.
 - The internal table header remains hidden so the OPENSTEP-style title bar drawn in GORM can be used.
+
+## Phase 60 — Retiro total del andamiaje de privilegios legacy
+
+Se completó la migración a un **único backend privilegiado**, el daemon
+`printmanagerd`, y se eliminó por completo toda la maquinaria anterior descrita
+en las fases 24–51. Esta fase es el cierre de ese trabajo.
+
+**Eliminado del código y del build:**
+
+- Helper setuid `Helpers/PrintManagerHelper/` (binario, GNUmakefile y self-test).
+- `PMCommandRunner` / `PMCommandResult` (ejecución de subprocesos con escalada).
+- `PMCUPSPathResolver` (rutas de `lpadmin`/`lp`/`cancel` para el camino directo).
+- `PrivilegeController` y `Resources/Privilege.gorm` (popup de selección sudo/pkexec).
+- El enum `PMCommandPrivilegeMode` (`none`/`sudo`/`pkexec`) y todas sus firmas
+  (`writePrivilegeMode`, `setWritePrivilegeModeOverride:`, `defaultPrivilegeMode`,
+  `nameForPrivilegeMode:`, el delegate `didChangePrivilegeMode:`, etc.).
+- Flags de build `enable_cups_writes`, `cups_privilege=sudo|pkexec`,
+  `enable_helper_backend`, `use_daemon=no`. El build ahora es `-DPM_USE_DAEMON=1`
+  incondicional.
+- Empaquetado de `polkit` y `sudoers.d` y sus scripts de install/verify/uninstall;
+  scripts `printmanager-helper-*` y `test-security-regression.sh`.
+- Documentos de operación del modelo legacy (instalación/validación/hardening del
+  helper, polkit, sudoers, modos de backend, perfiles de build, sesión de
+  privilegio, dry-run).
+
+**Modelo resultante:**
+
+- La GUI corre sin privilegios. Toda operación administrativa de CUPS se despacha
+  al daemon `printmanagerd` por `/run/printmanager/cups.sock` (modo `0660`,
+  `root:lpadmin`).
+- El daemon autentica al llamante con `SO_PEERCRED` (grupo `lpadmin`) y
+  **revalida cada petición** server-side antes de tocar CUPS.
+- `PMOperationCoordinator` ya no muestra diálogo de selección de backend: verifica
+  disponibilidad de escritura, registra en auditoría (`mode=daemon`) y la
+  operación va directa al daemon.
+- Las lecturas (listar impresoras/trabajos, control de los propios trabajos) usan
+  libcups directamente, sin privilegio.
+
+**Rollback:** mediante git (etiqueta `pre-legacy-removal`), no por flag de build.
+
+A partir de aquí, la referencia de arquitectura y despliegue es el `README.md`
+raíz; `doc/SECURITY_READINESS.md` mantiene la checklist de puesta en marcha del
+daemon.

@@ -37,4 +37,4 @@ ipp://<host>/ipp/print
 lpd://<host>/queue
 ```
 
-Create remains guarded by the completed security layer. In normal builds, OK stays disabled because writes are disabled. In `make build-helper-sudo`, OK validates fields, asks for privilege through Privilege.gorm, and calls the helper-backed CUPS create flow.
+Create is guarded by the security layer: OK validates the fields and dispatches the create operation to the `printmanagerd` daemon, which authenticates the caller (lpadmin via SO_PEERCRED) and re-validates the request before calling CUPS as root. There is no privilege-selection dialog.

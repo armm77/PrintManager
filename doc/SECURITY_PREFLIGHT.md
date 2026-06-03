@@ -1,66 +1,57 @@
 # PrintManager Security Preflight
 
-This phase adds a single verification entry point for the privileged printing stack.
+A single verification entry point for the privileged printing stack. The only
+privileged backend is the **printmanagerd** daemon; there is no helper, sudo,
+pkexec or polkit to check.
 
 ## Verify everything without changing system configuration
 
 ```sh
-make verify-security
+./Packaging/scripts/printmanager-verify-daemon.sh
 ```
 
 This checks:
 
-- `/usr/libexec/PrintManager/PrintManagerHelper` exists and is executable.
-- `PrintManagerHelper --version` works.
-- `PrintManagerHelper --self-test` can find required CUPS commands.
-- Helper dry-run validation works for create, modify, test-page, delete-job, hold-job, and resume-job.
-- `sudo` availability and optional sudoers syntax.
-- `sudo -n PrintManagerHelper --self-test`, if possible.
-- `pkexec` availability.
-- `/usr/libexec/PrintManager/PrintManagerHelper.pkexec` availability.
-- polkit policy presence.
+- the daemon binary is installed and is **not** setuid;
+- the socket exists at `/run/printmanager/cups.sock` with mode `0660` and group `lpadmin`;
+- the `printmanagerd` systemd service is active and enabled;
+- the daemon responds to a `ping` request;
+- the current user belongs to the `lpadmin` group.
 
-The verification script does not modify CUPS and does not install policy files.
+The script does not modify CUPS and installs no policy files.
 
-## Explicit installation of security templates
-
-The templates are not installed by normal `make install`. To install them intentionally:
+## Install / enable the daemon
 
 ```sh
-sudo make install-security-templates
+sudo ./Packaging/scripts/printmanager-install-daemon.sh
 ```
 
-This installs both sudoers and polkit templates. You may also install them separately:
+This builds `Helpers/printmanagerd/`, installs the binary, installs and enables
+the systemd unit (which creates the runtime directory and socket with the
+correct ownership), and starts the service.
+
+## Grant a user administrative access
+
+Membership of the `lpadmin` group is what authorises a user (via `SO_PEERCRED`)
+to talk to the daemon:
 
 ```sh
-sudo Packaging/scripts/printmanager-security-install-templates.sh sudoers
-sudo Packaging/scripts/printmanager-security-install-templates.sh polkit
+sudo usermod -aG lpadmin <user>     # then log out and back in
 ```
 
-Review the files before installing in production.
-
-## Recommended sequence for helper + sudo
+## Build
 
 ```sh
-make helper
-sudo make install-helper
-sudo make install-sudoers
-make verify-security
 make clean
-make enable_cups_writes=yes enable_helper_backend=yes cups_privilege=sudo
+make
 ```
 
-## Recommended sequence for helper + pkexec
+The daemon backend is always compiled (`-DPM_USE_DAEMON=1`); there are no
+write-enable or privilege-backend build profiles.
 
-```sh
-make helper
-sudo make install-helper
-sudo make install-polkit
-make verify-security
-make clean
-make enable_cups_writes=yes enable_helper_backend=yes cups_privilege=pkexec
-```
+## Test-page note
 
-## Phase 40 note: print-test-page dry-run
-
-`print-test-page` validates that the `--file` argument points to a readable file, even in dry-run mode. The security verification script now creates a temporary test page in `/tmp`, passes it to `PrintManagerHelper --dry-run print-test-page`, and removes it afterwards. This keeps the verification safe while exercising the same argument validation used by real execution.
+`print-test-page` resolves the `--file` argument, opens it with
+`O_RDONLY|O_NOFOLLOW`, confirms it is a regular file, and streams its bytes to
+CUPS via the IPP create-job/send-document sequence — the path is never handed to
+cupsd. All of this happens inside the daemon, after caller authentication.

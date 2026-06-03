@@ -124,12 +124,6 @@ include $(GNUSTEP_MAKEFILES)/application.make
 .PHONY: test-security
 test-security:
 	@echo "=== PrintManager security test suite ==="
-	@echo "--- Step 1: helper argument hardening ---"
-	Packaging/scripts/printmanager-helper-validation-test.sh
-	@echo "--- Step 2: operation regression tests ---"
-	Packaging/scripts/test-security-regression.sh
-ifeq ($(use_daemon),yes)
-	@echo "--- Step 3: daemon integration tests ---"
+	@echo "--- Daemon integration tests (printmanagerd) ---"
 	Packaging/scripts/test-integration-daemon.sh
-endif
 	@echo "=== All security tests passed ==="

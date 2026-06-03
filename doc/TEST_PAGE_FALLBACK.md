@@ -14,7 +14,7 @@ The administrative flow remains unchanged:
 
 - secure build: blocked before execution
 - direct CUPS backend: `lp -d <printer> <file>`
-- helper backend: `PrintManagerHelper print-test-page --name <printer> --file <file>`
-- privilege mode: current user, sudo, or pkexec, according to the build/runtime selection
+- privileged path: `printmanagerd` action `print-test-page` (printer + file), over the Unix socket
+- authorisation: the daemon authenticates the caller via SO_PEERCRED (lpadmin group)
 
 No passwords are stored by PrintManager.

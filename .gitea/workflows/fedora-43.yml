@@ -28,7 +28,8 @@ jobs:
 
     - name: Build core libraries
       run: |
-        cd Packaging/Sources
+        git clone https://git.armm.com/armm77/nextspace.git
+        cd nextspace/Packaging/Sources
         sudo ./0_build_libdispatch.sh
         sudo ./1_build_libcorefoundation.sh
         sudo ./2_build_libobjc2.sh
@@ -38,13 +39,13 @@ jobs:
 
     - name: Build GNUstep
       run: |
-        cd Packaging/Sources
+        cd nextspace/Packaging/Sources
         sudo ./5_build_libs-base.sh
         sudo ./6_build_libs-gui.sh
         sudo ./7_build_libs-back.sh
 
     - name: Build NextSpace frameworks
       run: |
-        cd Packaging/Sources
+        cd nextspace/Packaging/Sources
         sudo ./8_build_Frameworks.sh
 

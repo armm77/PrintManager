@@ -16,7 +16,7 @@ PrintManager records:
 
 - timestamp
 - current user
-- privilege mode: current-user, sudo, or pkexec
+- mode: `daemon` (operations are dispatched to printmanagerd)
 - status: blocked, canceled, authorized, success, failed
 - operation name
 - target printer or job
@@ -51,7 +51,7 @@ Log de auditoría
 
 ## Notes
 
-This is not a system-wide audit mechanism. It is a PrintManager diagnostic and trace log. For production, pair it with sudo/polkit logs and CUPS logs.
+This is not a system-wide audit mechanism. It is a PrintManager diagnostic and trace log. For production, pair it with the printmanagerd journal (`journalctl -u printmanagerd`) and CUPS logs.
 
 ## Opening the Audit Log from the UI
 

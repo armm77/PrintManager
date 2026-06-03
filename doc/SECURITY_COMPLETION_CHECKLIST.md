@@ -1,101 +1,66 @@
 # PrintManager Security Completion Checklist
 
-This checklist is the recommended sequence before enabling real CUPS write operations from the graphical application.
+The recommended sequence to bring up the privileged printing path. The single
+privileged backend is the **printmanagerd** daemon — there is no helper, sudo,
+pkexec or polkit to configure.
 
-## 1. Build and install the helper
-
-```sh
-make helper
-sudo make install-helper
-make verify-helper
-```
-
-Expected result:
-
-```text
-PrintManagerHelper 0.1
-PrintManagerHelper 0.1 self-test
-lpadmin: ...
-lp: ...
-cancel: ...
-```
-
-## 2. Install exactly one privilege path for testing
-
-### Option A: sudo backend
-
-```sh
-sudo make install-sudoers
-make verify-sudoers
-```
-
-Use this build:
+## 1. Build the application
 
 ```sh
 make clean
-make enable_cups_writes=yes enable_helper_backend=yes cups_privilege=sudo
+make
 ```
 
-### Option B: pkexec/polkit backend
+The daemon backend is always compiled (`-DPM_USE_DAEMON=1`).
+
+## 2. Install and enable the daemon
 
 ```sh
-sudo make install-polkit
-make verify-polkit
+sudo ./Packaging/scripts/printmanager-install-daemon.sh
 ```
 
-Use this build:
+This builds `Helpers/printmanagerd/`, installs the (non-setuid) binary, installs
+and enables the systemd unit, and starts the service. The unit creates the
+runtime directory and the socket `/run/printmanager/cups.sock` with mode `0660`,
+owner `root:lpadmin`.
+
+## 3. Grant administrative access
+
+A user must be in the `lpadmin` group to be authorised by the daemon
+(`SO_PEERCRED`):
 
 ```sh
-make clean
-make enable_cups_writes=yes enable_helper_backend=yes cups_privilege=pkexec
+sudo usermod -aG lpadmin <user>     # then log out and back in
 ```
 
-## 3. Run full verification
+## 4. Verify
 
 ```sh
-make verify-security
-make security-report
+./Packaging/scripts/printmanager-verify-daemon.sh
 ```
 
-The verification should end with:
+Expected:
 
 ```text
-OK: security verification completed without hard failures
+All checks passed. printmanagerd is correctly installed.
 ```
 
-## 4. Run controlled live tests only when ready
+## 5. Controlled live test
 
-The live-test script refuses to run unless explicitly enabled:
+Run the application and exercise a real operation (e.g. print a test page or
+create a printer) while watching the daemon log:
 
 ```sh
-PRINTMANAGER_ALLOW_LIVE_TESTS=yes \
-  Packaging/scripts/printmanager-helper-live-test.sh \
-  --printer IMPRESORA \
-  --test-page
+sudo journalctl -u printmanagerd -f
 ```
 
-For job operations, use an existing job ID:
+There is no privilege-selection dialog: the operation is dispatched straight to
+the daemon, which authenticates the caller, re-validates the request, and
+performs it as root.
 
-```sh
-lpstat -o IMPRESORA
-```
+## 6. Production notes
 
-Then:
-
-```sh
-PRINTMANAGER_ALLOW_LIVE_TESTS=yes \
-  Packaging/scripts/printmanager-helper-live-test.sh \
-  --printer IMPRESORA \
-  --job IMPRESORA-4 \
-  --hold-resume-job
-```
-
-## 5. Production recommendation
-
-For a NEXTSPACE desktop-style deployment, prefer:
-
-```text
-PrintManager.app -> pkexec -> PrintManagerHelper.pkexec -> PrintManagerHelper -> CUPS
-```
-
-Avoid running `PrintManager.app` as root and avoid setuid binaries.
+- Never run `PrintManager.app` as root, and never make any component setuid.
+- The GUI stays unprivileged; only `printmanagerd` runs as root, behind the
+  lpadmin-gated socket with server-side validation of every request.
+- Emergency rollback of the migration is via git (tag `pre-legacy-removal`).
