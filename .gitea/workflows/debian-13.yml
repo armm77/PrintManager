@@ -46,6 +46,11 @@ jobs:
 
     - name: Build NextSpace frameworks
       run: |
-        cd Packaging/Sources
+        cd nextspace/Packaging/Sources
         ./8_build_Frameworks.sh
+        pwd
+        ls -l
+        cd ..
+        pwd
+        ls -l
 

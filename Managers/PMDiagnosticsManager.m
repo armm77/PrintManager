@@ -74,16 +74,23 @@
     [self appendExecutable:@"cupsenable" toSummary:summary];
     [self appendExecutable:@"cupsdisable" toSummary:summary];
 
-    [summary appendString:@"\nPrivilege tools:\n"];
-    [self appendExecutable:@"sudo" toSummary:summary];
-    [self appendExecutable:@"pkexec" toSummary:summary];
+    [summary appendString:@"\nPrivileged backend (printmanagerd):\n"];
+    {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *daemonPath = @"/usr/libexec/PrintManager/printmanagerd";
+        NSString *socketPath = @"/run/printmanager/cups.sock";
+        [summary appendFormat:@"daemon binary: %@: %@\n", daemonPath,
+            [fm isExecutableFileAtPath:daemonPath] ? @"executable" : @"not installed"];
+        [summary appendFormat:@"socket: %@: %@\n", socketPath,
+            [fm fileExistsAtPath:socketPath] ? @"present" : @"not present"];
+    }
 
     [summary appendString:@"\nExpected GORM resources:\n"];
     [self appendResource:@"PrintManager.gorm" toSummary:summary];
     [self appendResource:@"Printers.gorm" toSummary:summary];
-    [self appendResource:@"Configure.gorm" toSummary:summary];
+    [self appendResource:@"CreatePrinter.gorm" toSummary:summary];
+    [self appendResource:@"ModifyPrinter.gorm" toSummary:summary];
     [self appendResource:@"Queue.gorm" toSummary:summary];
-    [self appendResource:@"Privilege.gorm" toSummary:summary];
 
     [summary appendString:@"\nExpected image resources:\n"];
     [self appendResource:@"new.tiff" toSummary:summary];
@@ -93,11 +100,6 @@
     [self appendResource:@"continue.tiff" toSummary:summary];
     [self appendResource:@"delete.tiff" toSummary:summary];
     [self appendResource:@"test.tiff" toSummary:summary];
-
-    [summary appendString:@"\nHelper:\n"];
-    NSString *helperPath = @"/usr/libexec/PrintManager/PrintManagerHelper";
-    BOOL helperExecutable = [[NSFileManager defaultManager] isExecutableFileAtPath:helperPath];
-    [summary appendFormat:@"%@: %@\n", helperPath, helperExecutable ? @"executable" : @"not executable or not installed"];
 
     return summary;
 }

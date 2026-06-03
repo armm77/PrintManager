@@ -395,18 +395,18 @@
 
 - (IBAction)showAuditLog:(id)sender
 {
-    NSString *tail = [_auditLogger tailWithMaximumLines:40];
+    NSString *tail = [_auditLogger tailWithMaximumLines:500];
     NSString *message;
     if ([tail length] > 0) {
         message = [NSString stringWithFormat:
-            @"Audit log path:\n%@\n\nLast entries:\n%@",
+            @"Audit log path:\n%@\n\nMost recent entries (newest last):\n\n%@",
             [_auditLogger logFilePath], tail];
     } else {
         message = [NSString stringWithFormat:
             @"Audit log path:\n%@\n\nNo administrative operations have been logged yet.",
             [_auditLogger logFilePath]];
     }
-    [_operationCoordinator showMessage:message
+    [_operationCoordinator showScrollableText:message
                                  title:NSLocalizedString(@"Audit Log", @"Audit log title")];
 }
 
@@ -493,7 +493,7 @@
 - (IBAction)showDiagnostics:(id)sender
 {
     [_operationCoordinator
-        showMessage:[_diagnosticsManager environmentDiagnosticsSummary]
+        showScrollableText:[_diagnosticsManager environmentDiagnosticsSummary]
               title:NSLocalizedString(@"Diagnostics", @"Diagnostics title")];
 }
 

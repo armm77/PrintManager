@@ -71,6 +71,75 @@
     [alert runModal];
 }
 
+- (void)showScrollableText:(NSString *)text title:(NSString *)title
+{
+    /* NSAlert's informative text uses a non-scrolling NSTextField, which
+     * smears/ghosts when the content is taller than the panel. For long
+     * content (e.g. the audit log) we use a real NSTextView inside an
+     * NSScrollView, which redraws correctly while scrolling. */
+    NSRect frame = NSMakeRect(0, 0, 660, 440);
+    NSWindow *win = [[NSWindow alloc]
+        initWithContentRect:frame
+                  styleMask:(NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask)
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    [win setTitle:(title ? title : @"PrintManager")];
+    [win setReleasedWhenClosed:NO];
+    [win setMinSize:NSMakeSize(360, 240)];
+
+    NSView  *content = [win contentView];
+    NSRect   cb      = [content bounds];
+    CGFloat  barH    = 44.0;
+
+    /* OK button (bottom-right) closes the modal session. */
+    NSButton *ok = [[NSButton alloc]
+        initWithFrame:NSMakeRect(cb.size.width - 96, 8, 84, 28)];
+    [ok setTitle:NSLocalizedString(@"OK", @"OK button")];
+    if ([ok respondsToSelector:@selector(setBezelStyle:)])
+        [ok setBezelStyle:NSNeXTBezelStyle];
+    [ok setKeyEquivalent:@"\r"];
+    [ok setAutoresizingMask:(NSViewMinXMargin | NSViewMaxYMargin)];
+    [ok setTarget:NSApp];
+    [ok setAction:@selector(stopModal)];
+    [content addSubview:ok];
+
+    /* Scroll view + text view fill the area above the button bar. */
+    NSScrollView *scroll = [[NSScrollView alloc]
+        initWithFrame:NSMakeRect(8, barH, cb.size.width - 16, cb.size.height - barH - 8)];
+    [scroll setHasVerticalScroller:YES];
+    [scroll setHasHorizontalScroller:NO];
+    [scroll setBorderType:NSBezelBorder];
+    [scroll setAutoresizingMask:(NSViewWidthSizable | NSViewHeightSizable)];
+
+    NSSize      csize = [scroll contentSize];
+    NSTextView *tv    = [[NSTextView alloc]
+        initWithFrame:NSMakeRect(0, 0, csize.width, csize.height)];
+    [tv setEditable:NO];
+    [tv setSelectable:YES];           /* let the user copy log lines */
+    [tv setRichText:NO];
+    [tv setVerticallyResizable:YES];
+    [tv setHorizontallyResizable:NO];
+    [tv setAutoresizingMask:NSViewWidthSizable];
+    [[tv textContainer] setContainerSize:NSMakeSize(csize.width, CGFLOAT_MAX)];
+    [[tv textContainer] setWidthTracksTextView:YES];
+    [tv setFont:[NSFont userFixedPitchFontOfSize:0.0]];
+    [tv setString:(text ? text : @"")];
+
+    [scroll setDocumentView:tv];
+    [content addSubview:scroll];
+
+    [win center];
+    [NSApp runModalForWindow:win];
+    [win orderOut:nil];
+
+#if !__has_feature(objc_arc)
+    [ok release];
+    [tv release];
+    [scroll release];
+    [win release];
+#endif
+}
+
 /* ── Spinning wait cursor ──────────────────────────────────────────── */
 
 - (void)beginSpinner

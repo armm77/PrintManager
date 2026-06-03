@@ -54,6 +54,11 @@ NS_ASSUME_NONNULL_BEGIN
 /** Show a plain informational alert. */
 - (void)showMessage:(NSString *)message title:(NSString *)title;
 
+/** Show long, potentially multi-screen text in a scrollable, resizable
+ *  window (read-only NSTextView). Use this instead of showMessage: when the
+ *  content can exceed the height of an alert panel — e.g. the audit log. */
+- (void)showScrollableText:(NSString *)text title:(NSString *)title;
+
 /** Show the system spinning wait cursor. Calls are reference-counted —
  *  every beginSpinner must be paired with an endSpinner on the main thread. */
 - (void)beginSpinner;
