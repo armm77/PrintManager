@@ -53,16 +53,6 @@
     return [sFormatter stringFromDate:[NSDate date]];
 }
 
-- (NSString *)stringForPrivilegeMode:(PMCommandPrivilegeMode)mode
-{
-    switch (mode) {
-        case PMCommandPrivilegeModeSudo: return @"sudo";
-        case PMCommandPrivilegeModePkexec: return @"pkexec";
-        case PMCommandPrivilegeModeNone:
-        default: return @"current-user";
-    }
-}
-
 - (NSString *)safeField:(NSString *)value
 {
     if (![value length]) return @"-";
@@ -215,7 +205,6 @@
 - (BOOL)logOperation:(NSString *)operation
               target:(NSString *)target
              command:(NSString *)command
-       privilegeMode:(PMCommandPrivilegeMode)privilegeMode
               status:(NSString *)status
              message:(NSString *)message
 {
@@ -225,7 +214,7 @@
     NSString *line = [NSString stringWithFormat:@"%@ user=%@ mode=%@ status=%@ operation=%@ target=%@ command=%@ message=%@\n",
                       [self timestampString],
                       [self safeField:user],
-                      [self stringForPrivilegeMode:privilegeMode],
+                      @"daemon",
                       [self safeField:status],
                       [self safeField:operation],
                       [self safeField:target],

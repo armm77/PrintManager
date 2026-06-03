@@ -10,8 +10,6 @@ NS_ASSUME_NONNULL_BEGIN
 {
 @private
     PMPrivilegedHelperClient *_privilegedHelperClient;
-    PMCommandPrivilegeMode    _writePrivilegeModeOverride;
-    BOOL                      _hasWritePrivilegeModeOverride;
 }
 
 /**
@@ -24,12 +22,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (NSArray *)jobsForPrinter:(NSString *)printerName error:(NSError * _Nullable * _Nullable)error;
 
-/* ── PMWritableManager (required) ────────────────────────────────── */
+/* ── PMWritableManager ───────────────────────────────────────────── */
 
 - (BOOL)writeOperationsEnabled;
-- (PMCommandPrivilegeMode)writePrivilegeMode;
-- (void)setWritePrivilegeModeOverride:(PMCommandPrivilegeMode)mode;
-- (void)clearWritePrivilegeModeOverride;
 
 /* ── Write operations ────────────────────────────────────────────── */
 

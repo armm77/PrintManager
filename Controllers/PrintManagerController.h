@@ -1,5 +1,4 @@
 #import <AppKit/AppKit.h>
-#import "../Managers/PMCommandRunner.h"
 #import "../Managers/PMWritableManager.h"
 #import "PMOperationCoordinator.h"
 
@@ -10,7 +9,6 @@ NS_ASSUME_NONNULL_BEGIN
 @class PMPrintersController;
 @class PMQueueController;
 @class PMPrinterFormController;
-@class PrivilegeController;
 @class PMSecurityManager;
 @class PMAuditLogger;
 @class PMDiagnosticsManager;
@@ -30,7 +28,7 @@ NS_ASSUME_NONNULL_BEGIN
  *   PMPrintersController, PMQueueController, PMPrinterFormController.
  */
 @interface PrintManagerController : NSObject
-    <NSApplicationDelegate, NSWindowDelegate, PMOperationCoordinatorDelegate>
+    <NSApplicationDelegate, NSWindowDelegate>
 {
     /* ── Menu items wired in MainMenu.gorm ──────────────────────── */
     IBOutlet NSMenuItem *_printersMenuItem;
@@ -53,7 +51,6 @@ NS_ASSUME_NONNULL_BEGIN
     PMPrinterFormController *_formController;
 
     /* ── Legacy privilege plumbing (forwarded to coordinator) ────── */
-    PrivilegeController *_privilegeController;
 }
 
 /* ── NSApplicationDelegate ───────────────────────────────────────── */
@@ -72,8 +69,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (IBAction)showSecurityStatus:(id)sender;
 - (IBAction)showSecuritySetup:(id)sender;
 - (IBAction)showSecurityReadiness:(id)sender;
-- (IBAction)showSecuritySession:(id)sender;
-- (IBAction)clearRememberedPrivilegeMode:(id)sender;
 
 /* ── Audit log actions ───────────────────────────────────────────── */
 - (IBAction)showAuditLog:(id)sender;
@@ -92,7 +87,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (IBAction)showPrintersWindow:(id)sender;
 
 /* ── PMWritableManager sync ──────────────────────────────────────── */
-- (void)setWritePrivilegeModeOnAllManagers:(PMCommandPrivilegeMode)mode;
 
 
 NS_ASSUME_NONNULL_END

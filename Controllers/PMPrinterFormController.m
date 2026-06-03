@@ -2,7 +2,6 @@
 #import "PMOperationCoordinator.h"
 #import "PMPrintersController.h"
 #import "../Managers/PMPrinterManager.h"
-#import "../Managers/PMCUPSPathResolver.h"
 #import "../Managers/PMCUPSClient.h"
 #import "../Models/PMPrinter.h"
 #import "../Models/PMDevice.h"

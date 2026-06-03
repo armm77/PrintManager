@@ -1,43 +1,33 @@
 #import <Foundation/Foundation.h>
-#import "PMCommandRunner.h"
 
 NS_ASSUME_NONNULL_BEGIN
-@class PMPrivilegedHelperClient;
 
+/**
+ * PMSecurityManager
+ *
+ * Reports on the app's authorisation state for printer administration.
+ * Privileged operations run in the printmanagerd daemon (single backend);
+ * this class no longer selects or probes sudo/pkexec/helper modes.
+ */
 @interface PMSecurityManager : NSObject
-{
-@private
-    PMCommandRunner *_commandRunner;
-    PMPrivilegedHelperClient *_helperClient;
-}
 
+/** Always YES: the daemon is the privileged write backend. */
 - (BOOL)writeOperationsEnabled;
-- (PMCommandPrivilegeMode)defaultPrivilegeMode;
-- (NSString *)defaultPrivilegeModeName;
 
-/** Returns YES if the current user belongs to 'wheel' or 'lpadmin' group. */
+/** YES if the current user belongs to the 'lpadmin' group (CUPS admin),
+ *  i.e. is allowed to talk to the daemon's socket. */
 - (BOOL)currentUserIsAdministrator;
 
-/** Returns YES if writes are enabled AND current user is administrator. */
+/** YES if writes are enabled AND the current user is an administrator. */
 - (BOOL)currentUserCanAdministerPrinters;
-- (NSString *)nameForPrivilegeMode:(PMCommandPrivilegeMode)mode;
-- (BOOL)isPrivilegeModeAvailable:(PMCommandPrivilegeMode)mode errorMessage:(NSString * _Nullable * _Nullable)message;
-- (NSString *)writeDisabledMessage;
-- (BOOL)helperBackendEnabled;
-- (NSString *)administrativeBackendName;
-- (NSString *)privilegedHelperPath;
-- (NSString *)privilegedHelperPkexecWrapperPath;
-- (BOOL)privilegedHelperAvailable;
-- (BOOL)privilegedHelperPkexecWrapperAvailable;
-- (BOOL)polkitAuthenticationAgentRunning;
-- (NSString *)polkitAuthenticationAgentStatusMessage;
-- (BOOL)configuredPrivilegeModeReadyWithMessage:(NSString * _Nullable * _Nullable)message;
-- (BOOL)operationExecutionReadyForPrivilegeMode:(PMCommandPrivilegeMode)mode errorMessage:(NSString * _Nullable * _Nullable)message;
-- (NSString *)privilegeSetupInstructions;
-- (NSString *)helperDryRunSummary;
+
+/** Human-readable summary of the current privilege/authorisation state,
+ *  for the diagnostics UI. */
 - (NSString *)privilegeStatusSummary;
+
+/** Readiness summary for administrative operations, for the diagnostics UI. */
 - (NSString *)controlledTestingReadinessSummary;
 
+@end
 
 NS_ASSUME_NONNULL_END
-@end

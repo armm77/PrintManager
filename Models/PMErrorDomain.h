@@ -18,7 +18,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 extern NSString * const PMPrinterManagerErrorDomain;
 extern NSString * const PMQueueManagerErrorDomain;
-extern NSString * const PMCommandRunnerErrorDomain;
 extern NSString * const PMPrivilegedHelperClientErrorDomain;
 extern NSString * const PMAuditLoggerErrorDomain;
 extern NSString * const PMCUPSClientErrorDomain;
@@ -70,22 +69,6 @@ typedef NS_ENUM(NSInteger, PMQueueManagerError) {
 
     /** CUPS command returned a non-zero exit status. Code is the exit status. */
     PMQueueErrorCommandFailed           = 1,
-};
-
-
-/* ------------------------------------------------------------------ */
-#pragma mark - PMCommandRunner error codes
-/* ------------------------------------------------------------------ */
-
-typedef NS_ENUM(NSInteger, PMCommandRunnerError) {
-    /** Launch path is nil or empty. */
-    PMCommandRunnerErrorEmptyPath       = 1,
-    /** NSTask threw an exception during launch. */
-    PMCommandRunnerErrorLaunchException = 2,
-    /** sudo(8) executable not found. */
-    PMCommandRunnerErrorSudoNotFound    = 3,
-    /** pkexec(1) executable not found. */
-    PMCommandRunnerErrorPkexecNotFound  = 4,
 };
 
 

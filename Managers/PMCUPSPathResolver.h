@@ -30,8 +30,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 /**
  * Path to lpadmin(8) — add, modify, delete printers.
- * Used only in the #if !PM_USE_PRIVILEGED_HELPER fallback path
- * of PMPrinterManager createPrinterWithName: and modifyPrinterWithName:.
+ * Retained for direct-CUPS fallback builds; the daemon backend issues
+ * these operations through printmanagerd rather than this binary.
  */
 + (NSString *)lpadminPath;
 

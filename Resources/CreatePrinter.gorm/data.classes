@@ -79,7 +79,6 @@
 	    "connectionFieldChanged:",
 	    "createModelPopupChanged:",
 	    "makePopupChanged:",
-	    "modelSearchFieldChanged:",
 	    "okCreatePrinter:",
 	    "cancelCreatePrinter:",
 	    "modifyProtocolPopupChanged:",

@@ -23,54 +23,16 @@ else
   ADDITIONAL_OBJCFLAGS += -fobjc-arc
 endif
 
-# Administrative CUPS writes are disabled by default.
-# Enable only in a controlled test environment:
-#   make enable_cups_writes=yes
-ifeq ($(enable_cups_writes),yes)
-  ADDITIONAL_OBJCFLAGS += -DPM_ENABLE_CUPS_WRITES=1
-else
-  ADDITIONAL_OBJCFLAGS += -DPM_ENABLE_CUPS_WRITES=0
-endif
-
-# Optional privilege backend for CUPS write operations.
-# This is only used when enable_cups_writes=yes.
-# Values:
-#   make enable_cups_writes=yes cups_privilege=none
-#   make enable_cups_writes=yes cups_privilege=sudo
-#   make enable_cups_writes=yes cups_privilege=pkexec
-ifeq ($(cups_privilege),sudo)
-  ADDITIONAL_OBJCFLAGS += -DPM_CUPS_USE_SUDO=1
-else ifeq ($(cups_privilege),pkexec)
-  ADDITIONAL_OBJCFLAGS += -DPM_CUPS_USE_PKEXEC=1
-else
-  ADDITIONAL_OBJCFLAGS += -DPM_CUPS_USE_SUDO=0 -DPM_CUPS_USE_PKEXEC=0
-endif
-
-# Optional privileged helper backend. Disabled by default.
-# When enabled, administrative CUPS writes are routed through
-# /usr/libexec/PrintManager/PrintManagerHelper instead of direct lpadmin/cancel/lp.
-# Usage:
-#   make enable_cups_writes=yes enable_helper_backend=yes cups_privilege=pkexec
-#   make enable_cups_writes=yes enable_helper_backend=yes cups_privilege=sudo
-ifeq ($(enable_helper_backend),yes)
-  ADDITIONAL_OBJCFLAGS += -DPM_USE_PRIVILEGED_HELPER=1
-else
-  ADDITIONAL_OBJCFLAGS += -DPM_USE_PRIVILEGED_HELPER=0
-endif
-
-# ── Daemon socket backend (Phase 3+ migration) ─────────────────────
-# When use_daemon=yes, PMPrivilegedHelperClient routes operations through
-# the printmanagerd Unix domain socket instead of fork+exec+sudo/pkexec.
-# The legacy helper backend remains available with: make use_daemon=no
+# ── Privileged backend: printmanagerd (single option) ──────────────
+# The Unix-domain-socket daemon (printmanagerd) is the one privileged
+# backend. Administrative CUPS writes run as root inside the daemon, after
+# server-side validation, gated by SO_PEERCRED + the lpadmin group.
 #
-# DEFAULT: yes — printmanagerd is the production mode.
-# To build in legacy mode (for debugging or rollback):
-#   make use_daemon=no
-ifeq ($(use_daemon),no)
-  ADDITIONAL_OBJCFLAGS += -DPM_USE_DAEMON=0
-else
-  ADDITIONAL_OBJCFLAGS += -DPM_USE_DAEMON=1
-endif
+# The former build switches (enable_cups_writes, cups_privilege=sudo|pkexec,
+# enable_helper_backend, use_daemon=no) were removed in the security
+# migration. Rollback is via git (tag: pre-legacy-removal), not a build flag.
+ADDITIONAL_OBJCFLAGS += -DPM_USE_DAEMON=1
+
 
 # GCD (libdispatch) — enables dispatch_async, dispatch_once, dispatch_get_main_queue.
 # Required for background threading via GCD blocks.

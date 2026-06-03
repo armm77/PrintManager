@@ -3,7 +3,6 @@
 #import "PMPrintersController.h"
 #import "PMQueueController.h"
 #import "PMPrinterFormController.h"
-#import "PrivilegeController.h"
 #import "../Managers/PMPrinterManager.h"
 #import "../Managers/PMQueueManager.h"
 #import "../Managers/PMSecurityManager.h"
@@ -27,14 +26,11 @@
         _securityManager  = [[PMSecurityManager alloc] init];
         _auditLogger      = [[PMAuditLogger alloc] init];
         _diagnosticsManager = [[PMDiagnosticsManager alloc] init];
-        _privilegeController = [[PrivilegeController alloc] init];
 
         /* ── Operation coordinator ────────────────────────────────── */
         _operationCoordinator = [[PMOperationCoordinator alloc] init];
         [_operationCoordinator setSecurityManager:_securityManager];
         [_operationCoordinator setAuditLogger:_auditLogger];
-        [_operationCoordinator setPrivilegeController:_privilegeController];
-        [_operationCoordinator setDelegate:self];
 
         /* ── Sub-controllers ─────────────────────────────────────── */
         _printersController = [[PMPrintersController alloc] init];
@@ -216,15 +212,11 @@
 
         if ([self isSecuritySessionMenuTitle:title]) {
             if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            NSString *norm = [[[title stringByTrimmingCharactersInSet:
-                [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString]
-                stringByReplacingOccurrencesOfString:@"..." withString:@""];
-            SEL action = ([norm rangeOfString:@"clear"].location != NSNotFound ||
-                          [norm rangeOfString:@"reset"].location != NSNotFound ||
-                          [norm rangeOfString:@"limpiar"].location != NSNotFound ||
-                          [norm rangeOfString:@"borrar"].location != NSNotFound)
-                ? @selector(clearRememberedPrivilegeMode:) : @selector(showSecuritySession:);
-            [item setTarget:self]; [item setAction:action]; [item setEnabled:YES];
+            /* The remembered-privilege-mode session no longer exists (the
+             * daemon is the single backend); point this item at the status. */
+            [item setTarget:self];
+            [item setAction:@selector(showSecurityStatus:)];
+            [item setEnabled:YES];
             _securitySessionMenuItem = item;
         }
 
@@ -253,8 +245,7 @@
     }
     if (_securitySessionMenuItem) {
         [_securitySessionMenuItem setTarget:self];
-        if ([_securitySessionMenuItem action] != @selector(clearRememberedPrivilegeMode:))
-            [_securitySessionMenuItem setAction:@selector(showSecuritySession:)];
+        [_securitySessionMenuItem setAction:@selector(showSecurityStatus:)];
         [_securitySessionMenuItem setEnabled:YES];
     }
 }
@@ -384,9 +375,11 @@
 
 - (IBAction)showSecuritySetup:(id)sender
 {
-    [_operationCoordinator showMessage:[_securityManager privilegeSetupInstructions]
-                                 title:NSLocalizedString(@"Security Setup",
-                                                         @"Security setup title")];
+    /* No backend to set up anymore — the daemon is the single path.
+     * Show the current authorisation status instead. */
+    [_operationCoordinator showMessage:[_securityManager privilegeStatusSummary]
+                                 title:NSLocalizedString(@"Security Status",
+                                                         @"Security status title")];
 }
 
 - (IBAction)showSecurityReadiness:(id)sender
@@ -394,45 +387,6 @@
     [_operationCoordinator showMessage:[_securityManager controlledTestingReadinessSummary]
                                  title:NSLocalizedString(@"Security Readiness",
                                                          @"Security readiness title")];
-}
-
-- (IBAction)showSecuritySession:(id)sender
-{
-    NSMutableString *summary = [NSMutableString string];
-    [summary appendString:NSLocalizedString(@"PrintManager privilege session\n",
-                                            @"Security session summary heading")];
-    [summary appendString:@"\n"];
-    [summary appendFormat:@"Default privilege mode: %@\n",
-        [_securityManager defaultPrivilegeModeName]];
-    [summary appendFormat:@"Last authorized privilege mode: %@\n",
-        [_securityManager nameForPrivilegeMode:[_operationCoordinator lastPrivilegeMode]]];
-    [summary appendString:NSLocalizedString(
-        @"No passwords are stored by PrintManager.\n",
-        @"Privilege session password note")];
-
-    [_operationCoordinator showMessage:summary
-                                 title:NSLocalizedString(@"Security Session",
-                                                         @"Security session title")];
-}
-
-- (IBAction)clearRememberedPrivilegeMode:(id)sender
-{
-    PMCommandPrivilegeMode defaultMode = [_securityManager defaultPrivilegeMode];
-    [_operationCoordinator clearRememberedPrivilegeMode];
-    [self setWritePrivilegeModeOnAllManagers:defaultMode];
-
-    [_auditLogger logOperation:@"Clear Privilege Session"
-                        target:@"PrintManager"
-                       command:@"session"
-                 privilegeMode:defaultMode
-                        status:@"success"
-                       message:@"Remembered privilege mode cleared."];
-
-    [_operationCoordinator showMessage:
-        NSLocalizedString(@"The remembered privilege method for this session was cleared.",
-                          @"Privilege session cleared message")
-                                 title:NSLocalizedString(@"Security Session",
-                                                         @"Security session title")];
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -469,7 +423,6 @@
     [_auditLogger logOperation:@"Clear Audit Log"
                         target:[_auditLogger logFilePath]
                        command:@"clear-audit-log"
-                 privilegeMode:PMCommandPrivilegeModeNone
                         status:@"success"
                        message:@"Audit log was cleared by user request."];
     [_operationCoordinator
@@ -542,27 +495,6 @@
     [_operationCoordinator
         showMessage:[_diagnosticsManager environmentDiagnosticsSummary]
               title:NSLocalizedString(@"Diagnostics", @"Diagnostics title")];
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   PMWritableManager sync
-   ═══════════════════════════════════════════════════════════════════ */
-
-- (void)setWritePrivilegeModeOnAllManagers:(PMCommandPrivilegeMode)mode
-{
-    NSArray *managers = @[_printerManager, _queueManager];
-    for (id<PMWritableManager> manager in managers)
-        [manager setWritePrivilegeModeOverride:mode];
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   PMOperationCoordinatorDelegate
-   ═══════════════════════════════════════════════════════════════════ */
-
-- (void)operationCoordinator:(id)coordinator
-    didChangePrivilegeMode:(PMCommandPrivilegeMode)mode
-{
-    [self setWritePrivilegeModeOnAllManagers:mode];
 }
 
 /* ═══════════════════════════════════════════════════════════════════

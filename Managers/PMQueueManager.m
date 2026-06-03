@@ -53,9 +53,7 @@
 {
     self = [super init];
     if (self) {
-        _privilegedHelperClient        = [[PMPrivilegedHelperClient alloc] init];
-        _writePrivilegeModeOverride    = PMCommandPrivilegeModeNone;
-        _hasWritePrivilegeModeOverride = NO;
+        _privilegedHelperClient = [[PMPrivilegedHelperClient alloc] init];
     }
     return self;
 }
@@ -64,37 +62,8 @@
 
 - (BOOL)writeOperationsEnabled
 {
-#ifdef PM_ENABLE_CUPS_WRITES
-    return (PM_ENABLE_CUPS_WRITES != 0);
-#else
-    return NO;
-#endif
-}
-
-- (PMCommandPrivilegeMode)writePrivilegeMode
-{
-    if (_hasWritePrivilegeModeOverride) return _writePrivilegeModeOverride;
-#if defined(PM_CUPS_USE_SUDO) && PM_CUPS_USE_SUDO
-    return PMCommandPrivilegeModeSudo;
-#elif defined(PM_CUPS_USE_PKEXEC) && PM_CUPS_USE_PKEXEC
-    return PMCommandPrivilegeModePkexec;
-#else
-    return PMCommandPrivilegeModeNone;
-#endif
-}
-
-- (void)setWritePrivilegeModeOverride:(PMCommandPrivilegeMode)mode
-{
-    _writePrivilegeModeOverride    = mode;
-    _hasWritePrivilegeModeOverride = YES;
-    [_privilegedHelperClient setPrivilegeMode:mode];
-}
-
-- (void)clearWritePrivilegeModeOverride
-{
-    _writePrivilegeModeOverride    = PMCommandPrivilegeModeNone;
-    _hasWritePrivilegeModeOverride = NO;
-    [_privilegedHelperClient setPrivilegeMode:[self writePrivilegeMode]];
+    /* The daemon (printmanagerd) is the privileged write backend. */
+    return YES;
 }
 
 /* ── Validation ──────────────────────────────────────────────────── */
@@ -159,9 +128,9 @@
  * AHORA: IPP_OP_CANCEL_JOB / IPP_OP_HOLD_JOB / IPP_OP_RELEASE_JOB
  *        Flujo: app → cupsDoRequest → cupsd socket (0 forks)
  *
- * No requieren root — cualquier usuario puede operar sus propios jobs.
- * El #if PM_USE_PRIVILEGED_HELPER se mantiene para compatibilidad con
- * builds que aún usan el helper (se eliminará en el paso del helper).
+ * No requieren root — cualquier usuario puede operar sus propios jobs,
+ * por lo que estas operaciones van directas a libcups sin pasar por el
+ * daemon de privilegio.
  * ─────────────────────────────────────────────────────────────── */
 
 - (BOOL)deleteJobWithID:(NSString *)jobID error:(NSError * _Nullable * _Nullable)error
@@ -170,13 +139,6 @@
 
     NSInteger numericID = [jobID integerValue];
 
-#if PM_USE_PRIVILEGED_HELPER
-    [_privilegedHelperClient setPrivilegeMode:PMCommandPrivilegeModeNone];
-    return [_privilegedHelperClient deleteJobWithID:
-        [jobID stringByTrimmingCharactersInSet:
-            [NSCharacterSet whitespaceAndNewlineCharacterSet]]
-                                              error:error];
-#endif
 
     BOOL ok = [[PMCUPSClient sharedClient] cancelJobWithID:numericID error:error];
     [self notifyDelegateOperation:
@@ -193,13 +155,6 @@
 
     NSInteger numericID = [jobID integerValue];
 
-#if PM_USE_PRIVILEGED_HELPER
-    [_privilegedHelperClient setPrivilegeMode:PMCommandPrivilegeModeNone];
-    return [_privilegedHelperClient holdJobWithID:
-        [jobID stringByTrimmingCharactersInSet:
-            [NSCharacterSet whitespaceAndNewlineCharacterSet]]
-                                            error:error];
-#endif
 
     BOOL ok = [[PMCUPSClient sharedClient] setJobID:numericID held:YES error:error];
     [self notifyDelegateOperation:
@@ -216,13 +171,6 @@
 
     NSInteger numericID = [jobID integerValue];
 
-#if PM_USE_PRIVILEGED_HELPER
-    [_privilegedHelperClient setPrivilegeMode:PMCommandPrivilegeModeNone];
-    return [_privilegedHelperClient resumeJobWithID:
-        [jobID stringByTrimmingCharactersInSet:
-            [NSCharacterSet whitespaceAndNewlineCharacterSet]]
-                                              error:error];
-#endif
 
     BOOL ok = [[PMCUPSClient sharedClient] setJobID:numericID held:NO error:error];
     [self notifyDelegateOperation:

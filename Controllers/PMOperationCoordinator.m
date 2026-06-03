@@ -1,165 +1,53 @@
 #import "PMOperationCoordinator.h"
+#import <AppKit/AppKit.h>
 #import "../Managers/PMSecurityManager.h"
 #import "../Managers/PMAuditLogger.h"
-#import "PrivilegeController.h"
 #import "../Models/PMMemory.h"
 
 @implementation PMOperationCoordinator
-{
-    PMCommandPrivilegeMode _rememberedPrivilegeMode;
-    PMCommandPrivilegeMode _lastPrivilegeMode;
-    BOOL _hasRememberedPrivilegeMode;
-}
 
-@synthesize delegate            = _delegate;
-@synthesize securityManager     = _securityManager;
-@synthesize auditLogger         = _auditLogger;
-@synthesize privilegeController = _privilegeController;
-
-- (instancetype)init
-{
-    self = [super init];
-    if (self) {
-        _rememberedPrivilegeMode  = PMCommandPrivilegeModeNone;
-        _lastPrivilegeMode        = PMCommandPrivilegeModeNone;
-        _hasRememberedPrivilegeMode = NO;
-    }
-    return self;
-}
-
-- (PMCommandPrivilegeMode)lastPrivilegeMode
-{
-    return _lastPrivilegeMode;
-}
+@synthesize securityManager = _securityManager;
+@synthesize auditLogger     = _auditLogger;
 
 - (BOOL)confirmPrivilegeForOperation:(NSString *)operation
                               target:(NSString *)target
                              command:(NSString *)command
 {
-    return [self _confirmPrivilegeForOperation:operation
-                                        target:target
-                                       command:command
-                                  destructive:NO];
+    return [self _authorizeOperation:operation target:target command:command];
 }
 
 - (BOOL)confirmPrivilegeForDestructiveOperation:(NSString *)operation
                                          target:(NSString *)target
                                         command:(NSString *)command
 {
-    return [self _confirmPrivilegeForOperation:operation
-                                        target:target
-                                       command:command
-                                  destructive:YES];
+    return [self _authorizeOperation:operation target:target command:command];
 }
 
-- (BOOL)_confirmPrivilegeForOperation:(NSString *)operation
-                                target:(NSString *)target
-                               command:(NSString *)command
-                           destructive:(BOOL)destructive
+- (BOOL)_authorizeOperation:(NSString *)operation
+                     target:(NSString *)target
+                    command:(NSString *)command
 {
+    /* The daemon performs the real authorization (SO_PEERCRED / lpadmin)
+     * and validation. Here we only confirm the backend is available and
+     * record the audit entry; the operation itself follows immediately. */
     if (![_securityManager writeOperationsEnabled]) {
         [_auditLogger logOperation:operation
                             target:target
                            command:command
-                     privilegeMode:[_securityManager defaultPrivilegeMode]
                             status:@"blocked"
-                           message:@"CUPS write operations are disabled at compile time."];
-        [self showMessage:[_securityManager writeDisabledMessage]
+                           message:@"Privileged write backend is unavailable."];
+        [self showMessage:NSLocalizedString(
+                @"Printer administration is unavailable on this system.",
+                @"Writes unavailable")
                     title:NSLocalizedString(@"Security", @"Security title")];
         return NO;
-    }
-
-    PMCommandPrivilegeMode defaultMode = _hasRememberedPrivilegeMode
-        ? _rememberedPrivilegeMode
-        : [_securityManager defaultPrivilegeMode];
-
-    NSString *availabilityMessage = nil;
-    if (![_securityManager isPrivilegeModeAvailable:defaultMode
-                                       errorMessage:&availabilityMessage]) {
-        defaultMode = PMCommandPrivilegeModeNone;
-    }
-
-    /* ── SB1: skip modal if mode is remembered AND operation is not destructive ── */
-    if (_hasRememberedPrivilegeMode && !destructive) {
-        /* Verify the remembered mode is still available before using it silently. */
-        NSString *checkMessage = nil;
-        if (![_securityManager isPrivilegeModeAvailable:_rememberedPrivilegeMode
-                                           errorMessage:&checkMessage]) {
-            /* Remembered mode became unavailable — fall through to show modal. */
-            _hasRememberedPrivilegeMode = NO;
-        } else {
-            /* Use remembered mode without showing the modal. */
-            _lastPrivilegeMode = _rememberedPrivilegeMode;
-            [_auditLogger logOperation:operation
-                                target:target
-                               command:command
-                         privilegeMode:_rememberedPrivilegeMode
-                                status:@"authorized"
-                               message:@"Privilege request auto-authorized using remembered session mode."];
-            if (_delegate && [_delegate respondsToSelector:
-                    @selector(operationCoordinator:didChangePrivilegeMode:)]) {
-                [_delegate operationCoordinator:self
-                          didChangePrivilegeMode:_rememberedPrivilegeMode];
-            }
-            return YES;
-        }
-    }
-
-    /* ── Standard flow: show the privilege picker modal ── */
-    NSInteger result = [_privilegeController runModalForOperation:operation
-                                                           target:target
-                                                          command:command
-                                                      defaultMode:defaultMode];
-    if (result != NSOKButton) {
-        [_auditLogger logOperation:operation
-                            target:target
-                           command:command
-                     privilegeMode:defaultMode
-                            status:@"canceled"
-                           message:@"Privilege request canceled by user."];
-        return NO;
-    }
-
-    PMCommandPrivilegeMode selectedMode = [_privilegeController selectedPrivilegeMode];
-    availabilityMessage = nil;
-    if (![_securityManager isPrivilegeModeAvailable:selectedMode
-                                       errorMessage:&availabilityMessage]) {
-        [_auditLogger logOperation:operation
-                            target:target
-                           command:command
-                     privilegeMode:selectedMode
-                            status:@"blocked"
-                           message:(availabilityMessage
-                               ? availabilityMessage
-                               : @"The selected privilege method is not available.")];
-        [self showMessage:(availabilityMessage
-                ? availabilityMessage
-                : NSLocalizedString(@"The selected privilege method is not available.",
-                                    @"Privilege method unavailable"))
-                    title:NSLocalizedString(@"Security", @"Security title")];
-        return NO;
-    }
-
-    _lastPrivilegeMode = selectedMode;
-
-    if ([_privilegeController rememberForSession]) {
-        _rememberedPrivilegeMode    = selectedMode;
-        _hasRememberedPrivilegeMode = YES;
     }
 
     [_auditLogger logOperation:operation
                         target:target
                        command:command
-                 privilegeMode:selectedMode
                         status:@"authorized"
-                       message:@"Privilege request authorized by user."];
-
-    if (_delegate && [_delegate respondsToSelector:
-            @selector(operationCoordinator:didChangePrivilegeMode:)]) {
-        [_delegate operationCoordinator:self
-                  didChangePrivilegeMode:selectedMode];
-    }
-
+                       message:@"Operation dispatched to printmanagerd."];
     return YES;
 }
 
@@ -183,13 +71,6 @@
     [alert runModal];
 }
 
-- (void)clearRememberedPrivilegeMode
-{
-    _rememberedPrivilegeMode    = PMCommandPrivilegeModeNone;
-    _hasRememberedPrivilegeMode = NO;
-    _lastPrivilegeMode          = PMCommandPrivilegeModeNone;
-}
-
 /* ── Spinning wait cursor ──────────────────────────────────────────── */
 
 - (void)beginSpinner
@@ -197,7 +78,7 @@
     NSAssert([NSThread isMainThread], @"beginSpinner must be called on main thread");
     _spinnerCount++;
     if (_spinnerCount == 1)
-        [NSCursor hide];   /* GNUstep: push the busy cursor */
+        [NSCursor hide];
 }
 
 - (void)endSpinner
@@ -205,7 +86,7 @@
     NSAssert([NSThread isMainThread], @"endSpinner must be called on main thread");
     if (_spinnerCount > 0) _spinnerCount--;
     if (_spinnerCount == 0)
-        [NSCursor unhide]; /* restore normal cursor */
+        [NSCursor unhide];
 }
 
 @end

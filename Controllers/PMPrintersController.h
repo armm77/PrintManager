@@ -1,6 +1,5 @@
 #import <AppKit/AppKit.h>
 #import "../Managers/PMPrinterManagerDelegate.h"
-#import "../Managers/PMCommandRunner.h"
 
 NS_ASSUME_NONNULL_BEGIN
 

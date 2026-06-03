@@ -102,14 +102,12 @@
 	    "showSecurityStatus:",
 	    "showSecuritySetup:",
 	    "showSecurityReadiness:",
-	    "showSecuritySession:",
-	    "clearRememberedPrivilegeMode:",
 	    "showAuditLog:",
 	    "clearAuditLog:",
 	    "openAuditLog:",
 	    "revealAuditLog:",
 	    "showDiagnostics:",
-	    "showPrintersPanel:"
+	    "showPrintersWindow:"
 	);
 	Outlets = (
 	    "_printersMenuItem",

@@ -1,20 +1,15 @@
 #import <Foundation/Foundation.h>
-#import "PMCommandRunner.h"
 #import "PMWritableManager.h"
 #import "PMPrinterManagerDelegate.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
-@class PMCommandRunner;
 @class PMPrivilegedHelperClient;
 
 @interface PMPrinterManager : NSObject <PMWritableManager>
 {
 @private
-    PMCommandRunner *_commandRunner;
     PMPrivilegedHelperClient *_privilegedHelperClient;
-    PMCommandPrivilegeMode _writePrivilegeModeOverride;
-    BOOL _hasWritePrivilegeModeOverride;
 }
 
 /**
@@ -30,16 +25,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSArray *)availableDevicesWithError:(NSError * _Nullable * _Nullable)error;
 - (NSArray *)availableDriverModelsWithError:(NSError * _Nullable * _Nullable)error;
 
-/* ── PMWritableManager (required) ────────────────────────────────── */
+/* ── PMWritableManager ───────────────────────────────────────────── */
 
 - (BOOL)writeOperationsEnabled;
-- (PMCommandPrivilegeMode)writePrivilegeMode;
-- (void)setWritePrivilegeModeOverride:(PMCommandPrivilegeMode)mode;
-- (void)clearWritePrivilegeModeOverride;
-
-/* ── PMWritableManager (optional) ────────────────────────────────── */
-
-- (NSString *)writePrivilegeModeName;
 
 /* ── Write operations ────────────────────────────────────────────── */
 
