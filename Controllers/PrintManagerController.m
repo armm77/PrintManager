@@ -1,3 +1,13 @@
+/*
+   Project: PrintManager
+   Module:  PrintManagerController
+   Copyright (C) 2020-2026 Andres Morales
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+*/
+
 #import "PrintManagerController.h"
 #import "PMOperationCoordinator.h"
 #import "PMPrintersController.h"
@@ -194,26 +204,20 @@
             _diagnosticsMenuItem = item;
         }
 
-        /* Security */
-        if ([self isSecurityReadinessMenuTitle:title]) {
+        /* Security — all security menu items now show the one unified status
+         * (the daemon is the single backend; there is no separate "setup",
+         * "readiness" or "session" state to display). */
+        if ([self isSecurityReadinessMenuTitle:title] ||
+            [self isSecurityStatusMenuTitle:title]) {
             if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            [item setTarget:self]; [item setAction:@selector(showSecurityReadiness:)]; [item setEnabled:YES];
-        } else if ([self isSecurityStatusMenuTitle:title]) {
-            if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            NSString *norm = [[[title stringByTrimmingCharactersInSet:
-                [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString]
-                stringByReplacingOccurrencesOfString:@"..." withString:@""];
-            SEL action = ([norm rangeOfString:@"setup"].location != NSNotFound ||
-                          [norm rangeOfString:@"config"].location != NSNotFound)
-                ? @selector(showSecuritySetup:) : @selector(showSecurityStatus:);
-            [item setTarget:self]; [item setAction:action]; [item setEnabled:YES];
+            [item setTarget:self];
+            [item setAction:@selector(showSecurityStatus:)];
+            [item setEnabled:YES];
             _securityStatusMenuItem = item;
         }
 
         if ([self isSecuritySessionMenuTitle:title]) {
             if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            /* The remembered-privilege-mode session no longer exists (the
-             * daemon is the single backend); point this item at the status. */
             [item setTarget:self];
             [item setAction:@selector(showSecurityStatus:)];
             [item setEnabled:YES];
@@ -239,8 +243,7 @@
     }
     if (_securityStatusMenuItem) {
         [_securityStatusMenuItem setTarget:self];
-        if ([_securityStatusMenuItem action] != @selector(showSecuritySetup:))
-            [_securityStatusMenuItem setAction:@selector(showSecurityStatus:)];
+        [_securityStatusMenuItem setAction:@selector(showSecurityStatus:)];
         [_securityStatusMenuItem setEnabled:YES];
     }
     if (_securitySessionMenuItem) {
@@ -368,25 +371,9 @@
 
 - (IBAction)showSecurityStatus:(id)sender
 {
-    [_operationCoordinator showMessage:[_securityManager privilegeStatusSummary]
+    [_operationCoordinator showScrollableText:[_securityManager securityStatusSummary]
                                  title:NSLocalizedString(@"Security Status",
                                                          @"Security status title")];
-}
-
-- (IBAction)showSecuritySetup:(id)sender
-{
-    /* No backend to set up anymore — the daemon is the single path.
-     * Show the current authorisation status instead. */
-    [_operationCoordinator showMessage:[_securityManager privilegeStatusSummary]
-                                 title:NSLocalizedString(@"Security Status",
-                                                         @"Security status title")];
-}
-
-- (IBAction)showSecurityReadiness:(id)sender
-{
-    [_operationCoordinator showMessage:[_securityManager controlledTestingReadinessSummary]
-                                 title:NSLocalizedString(@"Security Readiness",
-                                                         @"Security readiness title")];
 }
 
 /* ═══════════════════════════════════════════════════════════════════

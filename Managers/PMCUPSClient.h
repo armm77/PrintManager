@@ -1,3 +1,13 @@
+/*
+   Project: PrintManager
+   Module:  PMCUPSClient
+   Copyright (C) 2020-2026 Andres Morales
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+*/
+
 #import <Foundation/Foundation.h>
 #import "../Models/PMPrinter.h"
 #import "../Models/PMPrintJob.h"
@@ -16,9 +26,9 @@ NS_ASSUME_NONNULL_BEGIN
  * to call from any thread.  They never block the main thread.
  *
  * Write operations (addModifyPrinter, deletePrinter, …) must be called from
- * a background thread when using the direct-API path, because cupsDoRequest
- * blocks until cupsd responds.  The helper-backend path (PM_USE_PRIVILEGED_HELPER)
- * uses a separate process and is also blocking.
+ * a background thread, because cupsDoRequest blocks until cupsd responds.
+ * (Privileged writes themselves run in the printmanagerd daemon; this client
+ * is used for the unprivileged direct-API reads/operations.)
  *
  * The PPD/driver model list is cached in memory for PM_MODELS_CACHE_TTL_SECONDS
  * (default 300 s).  Call -invalidateModelsCache to force a fresh load.
@@ -157,8 +167,8 @@ typedef void (^PMDevicesCompletionBlock)(NSArray<PMDevice *> * _Nullable devices
 
 /**
  * Sends IPP_OP_CUPS_ADD_MODIFY_PRINTER to cupsd.
- * Requires an authenticated (root) connection — only call from the
- * privileged helper process or when running as root.
+ * Requires an authenticated (root) connection — used by the printmanagerd
+ * daemon, which runs as root.
  */
 - (BOOL)addModifyPrinterWithName:(NSString *)name
                        deviceURI:(nullable NSString *)deviceURI

@@ -1,3 +1,13 @@
+/*
+   Project: PrintManager
+   Module:  PMErrorDomain
+   Copyright (C) 2020-2026 Andres Morales
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+*/
+
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -69,18 +79,6 @@ typedef NS_ENUM(NSInteger, PMQueueManagerError) {
 
     /** CUPS command returned a non-zero exit status. Code is the exit status. */
     PMQueueErrorCommandFailed           = 1,
-};
-
-
-/* ------------------------------------------------------------------ */
-#pragma mark - PMPrivilegedHelperClient error codes
-/* ------------------------------------------------------------------ */
-
-typedef NS_ENUM(NSInteger, PMPrivilegedHelperClientError) {
-    /** Helper executable not found or not executable. */
-    PMHelperErrorNotFound               = 1,
-    /** Helper returned a non-zero exit status. */
-    PMHelperErrorCommandFailed          = 2,
 };
 
 

@@ -1,3 +1,13 @@
+/*
+   Project: PrintManager
+   Module:  PMPrinterManager
+   Copyright (C) 2020-2026 Andres Morales
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+*/
+
 #import <Foundation/Foundation.h>
 #import "PMWritableManager.h"
 #import "PMPrinterManagerDelegate.h"
@@ -52,7 +62,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)setPrinterWithName:(NSString *)name paperSize:(NSString *)mediaFlag error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)setDefaultPrinterWithName:(NSString *)name error:(NSError * _Nullable * _Nullable)error;
 
-/** Reads PPD keys for a printer via privileged helper (can read root-owned PPD files).
+/** Reads PPD keys for a printer via the daemon (can read root-owned PPD files).
  *  Returns dict with keys: NickName, ModelName, PCFileName, DefaultPageSize */
 - (NSDictionary *)readPPDForPrinterName:(NSString *)name;
 - (BOOL)printTestPageForPrinter:(NSString *)name error:(NSError * _Nullable * _Nullable)error;

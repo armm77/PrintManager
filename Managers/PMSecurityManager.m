@@ -1,3 +1,13 @@
+/*
+   Project: PrintManager
+   Module:  PMSecurityManager
+   Copyright (C) 2020-2026 Andres Morales
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+*/
+
 #import "PMSecurityManager.h"
 #import "../Models/PMMemory.h"
 
@@ -59,46 +69,28 @@
     return YES;
 }
 
-- (NSString *)privilegeStatusSummary
+- (NSString *)securityStatusSummary
 {
     NSMutableString *text = [NSMutableString string];
-    [text appendString:@"PrintManager privilege status\n"];
-    [text appendString:@"=============================\n\n"];
-    [text appendString:@"Backend: printmanagerd (Unix domain socket)\n"];
-    [text appendFormat:@"Socket:  %s\n\n", "/run/printmanager/cups.sock"];
-
     BOOL isAdmin = [self currentUserIsAdministrator];
-    [text appendFormat:@"Current user: %@\n", NSUserName()];
-    [text appendFormat:@"lpadmin member: %@\n", isAdmin ? @"yes" : @"no"];
 
-    if (!isAdmin) {
-        [text appendString:@"\nThis user is not in the lpadmin group, so it cannot\n"];
-        [text appendString:@"administer printers. Add it with:\n\n"];
-        [text appendFormat:@"   sudo usermod -aG lpadmin %@\n", NSUserName()];
-        [text appendString:@"   (then log out and back in)\n"];
+    [text appendString:@"PrintManager security status\n"];
+    [text appendString:@"============================\n\n"];
+    [text appendString:@"Backend : printmanagerd (Unix domain socket)\n"];
+    [text appendFormat:@"Socket  : %s\n", "/run/printmanager/cups.sock"];
+    [text appendFormat:@"User    : %@\n", NSUserName()];
+    [text appendFormat:@"lpadmin : %@\n\n", isAdmin ? @"yes (authorised)" : @"no"];
+
+    if (isAdmin) {
+        [text appendString:@"Ready: create, modify, delete and configure printers are\n"];
+        [text appendString:@"available. Operations are dispatched to printmanagerd, which\n"];
+        [text appendString:@"authenticates the caller (lpadmin via SO_PEERCRED) and validates\n"];
+        [text appendString:@"every request before performing it as root.\n"];
     } else {
-        [text appendString:@"\nThis user can administer printers through the daemon.\n"];
+        [text appendString:@"Not ready: this user is not in the lpadmin group, so it cannot\n"];
+        [text appendString:@"administer printers. Add it and re-login:\n\n"];
+        [text appendFormat:@"   sudo usermod -aG lpadmin %@\n", NSUserName()];
     }
-    return text;
-}
-
-- (NSString *)controlledTestingReadinessSummary
-{
-    NSMutableString *text = [NSMutableString string];
-    [text appendString:@"Administrative operations readiness\n"];
-    [text appendString:@"===================================\n\n"];
-
-    BOOL isAdmin = [self currentUserIsAdministrator];
-    [text appendFormat:@"Privileged backend : printmanagerd (socket)\n"];
-    [text appendFormat:@"lpadmin membership : %@\n", isAdmin ? @"OK" : @"MISSING"];
-    [text appendString:@"\n"];
-
-    if (isAdmin)
-        [text appendString:@"Ready: create, modify, delete and configure printers are available.\n"];
-    else
-        [text appendFormat:@"Not ready: add this user to lpadmin (sudo usermod -aG lpadmin %@) and re-login.\n",
-            NSUserName()];
-
     return text;
 }
 

@@ -1,3 +1,13 @@
+/*
+   Project: PrintManager
+   Module:  PMQueueManager
+   Copyright (C) 2020-2026 Andres Morales
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+*/
+
 #import "PMQueueManager.h"
 #import "PMCUPSClient.h"
 #import "PMPrivilegedHelperClient.h"
@@ -123,7 +133,7 @@
  *
  * ANTES: cancel <jobid>  /  lp -i <jobid> -H hold/resume
  *        Flujo: app → NSTask → subprocess (1 fork por operación)
- *        Con helper: app → NSTask → helper → NSTask → subprocess (2 forks)
+ *        (legacy helper path: app → NSTask → helper → subprocess — removed)
  *
  * AHORA: IPP_OP_CANCEL_JOB / IPP_OP_HOLD_JOB / IPP_OP_RELEASE_JOB
  *        Flujo: app → cupsDoRequest → cupsd socket (0 forks)

@@ -1,3 +1,13 @@
+/*
+   Project: PrintManager
+   Module:  PMDiagnosticsManager
+   Copyright (C) 2020-2026 Andres Morales
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+*/
+
 #import "PMDiagnosticsManager.h"
 
 @implementation PMDiagnosticsManager
@@ -93,8 +103,8 @@
     [self appendResource:@"Queue.gorm" toSummary:summary];
 
     [summary appendString:@"\nExpected image resources:\n"];
-    [self appendResource:@"new.tiff" toSummary:summary];
-    [self appendResource:@"configure.tiff" toSummary:summary];
+    [self appendResource:@"create.tiff" toSummary:summary];
+    [self appendResource:@"modify.tiff" toSummary:summary];
     [self appendResource:@"queue.tiff" toSummary:summary];
     [self appendResource:@"pause.tiff" toSummary:summary];
     [self appendResource:@"continue.tiff" toSummary:summary];

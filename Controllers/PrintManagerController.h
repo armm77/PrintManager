@@ -1,3 +1,13 @@
+/*
+   Project: PrintManager
+   Module:  PrintManagerController
+   Copyright (C) 2020-2026 Andres Morales
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; either version 2 of the License, or
+   (at your option) any later version.
+*/
+
 #import <AppKit/AppKit.h>
 #import "../Managers/PMWritableManager.h"
 #import "PMOperationCoordinator.h"
@@ -67,8 +77,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 /* ── Security actions ────────────────────────────────────────────── */
 - (IBAction)showSecurityStatus:(id)sender;
-- (IBAction)showSecuritySetup:(id)sender;
-- (IBAction)showSecurityReadiness:(id)sender;
 
 /* ── Audit log actions ───────────────────────────────────────────── */
 - (IBAction)showAuditLog:(id)sender;
