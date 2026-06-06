@@ -50,6 +50,7 @@ jobs:
         ./8_build_Frameworks.sh
 
     - name: Build PrintManager
+      run: |
         echo "cd"
         cd
         echo "pwd"
