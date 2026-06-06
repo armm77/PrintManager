@@ -35,21 +35,32 @@ fail() { FAIL=$((FAIL+1)); TOTAL=$((TOTAL+1)); printf "${c_fail}  FAIL${c_reset}
 # ── JSON sender via socat ─────────────────────────────────────────
 send_request() {
     JSON="$1"
-    echo "$JSON" | socat - "UNIX-CONNECT:$SOCKET" 2>/dev/null
+    # The protocol is a single newline-delimited response per request. socat
+    # would otherwise block until the daemon closes the connection; for an
+    # enabled printer cupsd may start a backend that delays that close, so we
+    # bound the wait with -t (linger after our stdin EOF) and -T (total
+    # inactivity). The response itself arrives well within these windows —
+    # this mirrors the app's PMHelperConnection, which reads one line and
+    # returns rather than waiting for EOF.
+    printf '%s\n' "$JSON" | socat -t1 -T4 - "UNIX-CONNECT:$SOCKET" 2>/dev/null
 }
 
 # ── Check field in JSON response ──────────────────────────────────
 # json_field RESPONSE FIELD EXPECTED
+# Data is passed via the environment (not string interpolation) so any
+# characters in the response are handled safely, and sys.exit() is kept
+# OUTSIDE the try block — a bare/SystemExit-catching except would otherwise
+# turn the success path (exit 0) into a failure.
 json_field() {
-    RESP="$1"; FIELD="$2"; EXPECTED="$3"
-    python3 -c "
-import json, sys
+    PM_RESP="$1" PM_FIELD="$2" PM_EXPECTED="$3" python3 -c '
+import json, os, sys
 try:
-    d = json.loads('$RESP'.replace(\"'\", '\"'))
-    val = str(d.get('$FIELD', ''))
-    sys.exit(0 if val == '$EXPECTED' else 1)
-except: sys.exit(1)
-" 2>/dev/null
+    d = json.loads(os.environ["PM_RESP"])
+    match = str(d.get(os.environ["PM_FIELD"], "")) == os.environ["PM_EXPECTED"]
+except Exception:
+    match = False
+sys.exit(0 if match else 1)
+' 2>/dev/null
 }
 
 printf '\n=== printmanagerd integration tests ===\n'
@@ -68,7 +79,7 @@ if [ ! -S "$SOCKET" ]; then
 fi
 
 # ── Test 1: ping ──────────────────────────────────────────────────
-printf '-- Test 1: ping --\n'
+printf '%s\n' '-- Test 1: ping --'
 RESP=$(send_request '{"version":"1.0","action":"ping"}')
 if json_field "$RESP" "ok" "True"; then ok "daemon responds to ping"
 else fail "ping" "response: $RESP"; fi
@@ -76,7 +87,7 @@ else fail "ping" "response: $RESP"; fi
 # ── Test 2: unauthorized user rejected ───────────────────────────
 printf '\n-- Test 2: unauthorized access --\n'
 # Try to connect as nobody (uid 65534) if we have sudo
-if sudo -n -u nobody sh -c "echo '{\"version\":\"1.0\",\"action\":\"ping\"}' | socat - UNIX-CONNECT:$SOCKET" \
+if sudo -n -u nobody sh -c "echo '{\"version\":\"1.0\",\"action\":\"ping\"}' | socat -t1 -T4 - UNIX-CONNECT:$SOCKET" \
      >/tmp/pm_unauth_resp.txt 2>/dev/null; then
     RESP=$(cat /tmp/pm_unauth_resp.txt)
     if json_field "$RESP" "ok" "False"; then
@@ -106,8 +117,10 @@ printf '\n-- Test 5: set-paper-size + lpoptions verification --\n'
 RESP=$(send_request "{\"version\":\"1.0\",\"action\":\"set-paper-size\",\"printer\":\"$TEST_PRINTER\",\"params\":{\"media\":\"A4\"}}")
 if json_field "$RESP" "ok" "True"; then
     ok "set-paper-size A4 accepted"
-    # Verify lpoptions immediately (no waiting for cupsd propagation)
-    if grep -q "Dest $TEST_PRINTER.*media=A4" /etc/cups/lpoptions 2>/dev/null; then
+    # Verify lpoptions immediately (no waiting for cupsd propagation).
+    # The printer's options live on a "Dest <name> ..." line, or a
+    # "Default <name> ..." line when it is the default printer.
+    if grep -qE "^(Dest|Default) $TEST_PRINTER .*media=A4" /etc/cups/lpoptions 2>/dev/null; then
         ok "lpoptions updated immediately with media=A4"
     else
         fail "lpoptions not updated" "$(grep "$TEST_PRINTER" /etc/cups/lpoptions 2>/dev/null || echo '(not found)')"
@@ -165,13 +178,17 @@ printf '\n-- Test 10: read-ppd --\n'
 RESP=$(send_request "{\"version\":\"1.0\",\"action\":\"read-ppd\",\"printer\":\"$TEST_PRINTER\"}")
 if json_field "$RESP" "ok" "True"; then
     ok "read-ppd succeeded"
-    # Verify data field contains PPD keys
-    if python3 -c "
-import json, sys
-d = json.loads('$RESP'.replace(\"'\", '\"'))
-data = d.get('data', {})
-sys.exit(0 if isinstance(data, dict) and len(data) > 0 else 1)
-" 2>/dev/null; then
+        # Verify data field contains PPD keys
+        if PM_RESP="$RESP" python3 -c '
+import json, os, sys
+try:
+    d = json.loads(os.environ["PM_RESP"])
+    data = d.get("data", {})
+    ok = isinstance(data, dict) and len(data) > 0
+except Exception:
+    ok = False
+sys.exit(0 if ok else 1)
+' 2>/dev/null; then
         ok "read-ppd returned PPD data"
     else
         fail "read-ppd data" "data field is empty or missing"

@@ -278,6 +278,128 @@ static NSDictionary *PDIPPError(ipp_status_t st)
     return PDErrorResponse(msg, (int)st);
 }
 
+/* ── PPD option validation (Phase 2) ───────────────────────────── *
+ * A safe PPD option/choice keyword: 1–64 chars drawn from the PPD-legal
+ * set [A-Za-z0-9._/+-] and beginning with a letter or digit. This both
+ * rejects anything cupsd would refuse and guarantees the token can be
+ * written into /etc/cups/lpoptions as KEY=VALUE with no whitespace,
+ * quotes, '=', newlines, or shell/option metacharacters that could
+ * corrupt the file or inject extra options. */
+static BOOL PDValidOptionToken(NSString *s)
+{
+    NSUInteger n = [s length];
+    if (n == 0 || n > 64) return NO;
+
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/+-"];
+    if ([s rangeOfCharacterFromSet:[allowed invertedSet]].location != NSNotFound)
+        return NO;
+
+    unichar c0 = [s characterAtIndex:0];
+    return (c0 >= 'A' && c0 <= 'Z') ||
+           (c0 >= 'a' && c0 <= 'z') ||
+           (c0 >= '0' && c0 <= '9');
+}
+
+/* ── PPD option parser (Phase 1) ───────────────────────────────── *
+ * Walk the PPD text and extract every user-selectable option group, i.e.
+ * each block delimited by:
+ *     *OpenUI *<Keyword>/<Translated Label>: PickOne|PickMany|Boolean
+ *       *Default<Keyword>: <choiceKeyword>
+ *       *<Keyword> <choiceKeyword>/<Translated Label>: "<PostScript code>"
+ *       ...
+ *     *CloseUI: *<Keyword>
+ * (and the JCL variants *JCLOpenUI / *JCLCloseUI).
+ *
+ * Returns an array of dictionaries:
+ *     { keyword, label, default, choices:[ { keyword, label }, ... ] }
+ * Pure Foundation string parsing — no PPD API (which is deprecated since
+ * CUPS 1.6) and no external helpers, so it is self-contained. Groups with
+ * no parsed choices are dropped. */
+static NSArray *PDParsePPDOptions(NSString *ppdContent)
+{
+    NSMutableArray      *options    = [NSMutableArray array];
+    NSMutableDictionary *current    = nil;
+    NSString            *currentKey = nil;
+    NSCharacterSet      *ws = [NSCharacterSet whitespaceCharacterSet];
+
+    for (NSString *raw in [ppdContent componentsSeparatedByString:@"\n"]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:
+                          [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (![line hasPrefix:@"*"]) continue;
+
+        /* *OpenUI *Keyword/Translated Label: PickOne|PickMany|Boolean */
+        NSString *openPrefix = nil;
+        if ([line hasPrefix:@"*OpenUI "])         openPrefix = @"*OpenUI ";
+        else if ([line hasPrefix:@"*JCLOpenUI "]) openPrefix = @"*JCLOpenUI ";
+        if (openPrefix) {
+            NSString *rest = [line substringFromIndex:[openPrefix length]];
+            NSRange colon = [rest rangeOfString:@":"];
+            NSString *spec = (colon.location != NSNotFound)
+                ? [rest substringToIndex:colon.location] : rest;
+            spec = [spec stringByTrimmingCharactersInSet:ws];
+            if ([spec hasPrefix:@"*"]) spec = [spec substringFromIndex:1];
+
+            NSString *kw = spec, *label = spec;
+            NSRange slash = [spec rangeOfString:@"/"];
+            if (slash.location != NSNotFound) {
+                kw    = [spec substringToIndex:slash.location];
+                label = [spec substringFromIndex:NSMaxRange(slash)];
+            }
+            currentKey = kw;
+            current = [NSMutableDictionary dictionary];
+            [current setObject:kw    forKey:@"keyword"];
+            [current setObject:label forKey:@"label"];
+            [current setObject:@""   forKey:@"default"];
+            [current setObject:[NSMutableArray array] forKey:@"choices"];
+            continue;
+        }
+
+        /* *CloseUI: *Keyword */
+        if ([line hasPrefix:@"*CloseUI:"] || [line hasPrefix:@"*JCLCloseUI:"]) {
+            if (current && [[current objectForKey:@"choices"] count] > 0)
+                [options addObject:current];
+            current = nil; currentKey = nil;
+            continue;
+        }
+
+        if (!current || !currentKey) continue;
+
+        /* *Default<Keyword>: choiceKeyword */
+        NSString *defPrefix = [NSString stringWithFormat:@"*Default%@:", currentKey];
+        if ([line hasPrefix:defPrefix]) {
+            NSString *def = [[line substringFromIndex:[defPrefix length]]
+                             stringByTrimmingCharactersInSet:ws];
+            [current setObject:def forKey:@"default"];
+            continue;
+        }
+
+        /* *<Keyword> choiceKeyword[/Translated Label]: "<code>" */
+        NSString *choicePrefix = [NSString stringWithFormat:@"*%@ ", currentKey];
+        if ([line hasPrefix:choicePrefix]) {
+            NSString *rest = [line substringFromIndex:[choicePrefix length]];
+            NSRange colon = [rest rangeOfString:@":"];
+            NSString *spec = (colon.location != NSNotFound)
+                ? [rest substringToIndex:colon.location] : rest;
+            spec = [spec stringByTrimmingCharactersInSet:ws];
+
+            NSString *ck = spec, *cl = spec;
+            NSRange slash = [spec rangeOfString:@"/"];
+            if (slash.location != NSNotFound) {
+                ck = [spec substringToIndex:slash.location];
+                cl = [spec substringFromIndex:NSMaxRange(slash)];
+            }
+            if ([ck length] > 0) {
+                [[current objectForKey:@"choices"] addObject:
+                    [NSDictionary dictionaryWithObjectsAndKeys:
+                        ck, @"keyword", cl, @"label", nil]];
+            }
+            continue;
+        }
+    }
+    return options;
+}
+
 /* ── PMDaemonDispatcher ─────────────────────────────────────────── */
 
 @implementation PMDaemonDispatcher
@@ -349,14 +471,55 @@ static NSDictionary *PDIPPError(ipp_status_t st)
             ippAddString(request, IPP_TAG_PRINTER, IPP_TAG_TEXT,
                          "printer-info", NULL, [desc UTF8String]);
 
+        /* Phase 2: apply arbitrary PPD option defaults. The "options" param
+         * is a dict of PPD option keyword → choice keyword (e.g.
+         * "Resolution"→"600dpi", "Duplex"→"DuplexNoTumble"). Each rides this
+         * same CUPS-Add-Modify-Printer request as an IPP_TAG_KEYWORD printer
+         * attribute; cupsd maps it to *Default<Keyword> in the printer's PPD,
+         * exactly as `lpadmin -o KEY=VALUE` does. Tokens are validated so the
+         * pairs can also be round-tripped into /etc/cups/lpoptions safely. */
+        NSDictionary *optDict = [params objectForKey:@"options"];
+        NSMutableArray *appliedOpts = [NSMutableArray array];
+        if ([optDict isKindOfClass:[NSDictionary class]]) {
+            for (id rawKey in optDict) {
+                id rawVal = [optDict objectForKey:rawKey];
+                if (![rawKey isKindOfClass:[NSString class]] ||
+                    ![rawVal isKindOfClass:[NSString class]]) {
+                    ippDelete(request); httpClose(http);
+                    return PDErrorResponse(
+                        @"Each option key and value must be a string", 0);
+                }
+                NSString *k = PDTrim(rawKey);
+                NSString *v = PDTrim(rawVal);
+                if (!PDValidOptionToken(k) || !PDValidOptionToken(v)) {
+                    ippDelete(request); httpClose(http);
+                    return PDErrorResponse(
+                        [NSString stringWithFormat:
+                         @"Invalid PPD option token: '%@'='%@'", k, v], 0);
+                }
+                ippAddString(request, IPP_TAG_PRINTER, IPP_TAG_KEYWORD,
+                             [k UTF8String], NULL, [v UTF8String]);
+                [appliedOpts addObject:
+                    [NSString stringWithFormat:@"%@=%@", k, v]];
+            }
+        }
+
         ipp_t *resp         = cupsDoRequest(http, request, "/admin/");
         ipp_status_t status = ippGetStatusCode(resp);
         ippDelete(resp);
         httpClose(http);
 
         if (status > IPP_STATUS_OK_EVENTS_COMPLETE) return PDIPPError(status);
-        syslog(LOG_INFO, "printmanagerd: %s printer=%s uid=%d",
-               [action UTF8String], [printer UTF8String], (int)callerUID);
+
+        /* Mirror set-paper-size: persist each applied option into
+         * /etc/cups/lpoptions so the app reads it back immediately, without
+         * waiting for cupsd to propagate the new PPD default. */
+        for (NSString *opt in appliedOpts)
+            PDWriteLoptionsLine(printer, opt);
+
+        syslog(LOG_INFO, "printmanagerd: %s printer=%s uid=%d options=%lu",
+               [action UTF8String], [printer UTF8String],
+               (int)callerUID, (unsigned long)[appliedOpts count]);
         return PDOKResponse();
     }
 
@@ -518,6 +681,17 @@ static NSDictionary *PDIPPError(ipp_status_t st)
 
         syslog(LOG_INFO, "printmanagerd: read-ppd printer=%s keys=%lu",
                [printer UTF8String], (unsigned long)[ppdData count]);
+
+        /* Phase 1: when the caller requests the special key "options",
+         * attach the full PPD option set parsed from the *OpenUI groups.
+         * Gated so the lightweight 4-key diagnostics call skips the parse. */
+        if ([wantedKeys containsObject:@"options"]) {
+            NSArray *opts = PDParsePPDOptions(ppdContent);
+            [ppdData setObject:opts forKey:@"options"];
+            syslog(LOG_INFO, "printmanagerd: read-ppd printer=%s options=%lu",
+                   [printer UTF8String], (unsigned long)[opts count]);
+        }
+
         return PDOKResponseWithData(ppdData);
     }
 

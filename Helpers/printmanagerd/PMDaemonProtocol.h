@@ -71,6 +71,7 @@
 #define PMDaemonParamMedia      "media"
 #define PMDaemonParamValue      "value"    /* set-shared: "true"/"false" */
 #define PMDaemonParamFile       "file"     /* print-test-page: absolute path */
+#define PMDaemonParamOptions    "options"  /* modify-printer: dict PPD keyword=choice */
 #define PMDaemonParamKeys       "keys"     /* read-ppd: comma-separated keys */
 
 /* ── Action strings ──────────────────────────────────────────────── */
