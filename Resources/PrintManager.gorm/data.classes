@@ -100,8 +100,6 @@
 	Actions = (
 	    "stabilizePrintersMenuItem:",
 	    "showSecurityStatus:",
-	    "showSecuritySetup:",
-	    "showSecurityReadiness:",
 	    "showAuditLog:",
 	    "clearAuditLog:",
 	    "openAuditLog:",

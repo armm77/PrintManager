@@ -23,20 +23,6 @@
                               target:(NSString *)target
                              command:(NSString *)command
 {
-    return [self _authorizeOperation:operation target:target command:command];
-}
-
-- (BOOL)confirmPrivilegeForDestructiveOperation:(NSString *)operation
-                                         target:(NSString *)target
-                                        command:(NSString *)command
-{
-    return [self _authorizeOperation:operation target:target command:command];
-}
-
-- (BOOL)_authorizeOperation:(NSString *)operation
-                     target:(NSString *)target
-                    command:(NSString *)command
-{
     /* The daemon performs the real authorization (SO_PEERCRED / lpadmin)
      * and validation. Here we only confirm the backend is available and
      * record the audit entry; the operation itself follows immediately. */

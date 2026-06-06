@@ -2911,7 +2911,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         NSLocalizedString(@"Cancel", @"Cancel button"), nil);
     if (choice != NSAlertDefaultReturn) return;
 
-    if (![_operationCoordinator confirmPrivilegeForDestructiveOperation:
+    if (![_operationCoordinator confirmPrivilegeForOperation:
             NSLocalizedString(@"Delete Printer", @"Privilege operation delete printer")
                                                                  target:name
                                                                 command:@"lpadmin -x"]) return;

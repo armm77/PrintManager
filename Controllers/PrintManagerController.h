@@ -60,7 +60,6 @@ NS_ASSUME_NONNULL_BEGIN
     PMQueueController       *_queueController;
     PMPrinterFormController *_formController;
 
-    /* ── Legacy privilege plumbing (forwarded to coordinator) ────── */
 }
 
 /* ── NSApplicationDelegate ───────────────────────────────────────── */

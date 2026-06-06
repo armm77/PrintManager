@@ -39,22 +39,14 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, retain) PMAuditLogger     *auditLogger;
 
 /**
- * Authorize a standard (reversible) operation. Returns YES when writes are
- * available (daemon backend present); records an audit entry. Use this for
- * Create and Modify operations.
+ * Authorize a write operation before it is dispatched to the daemon. Returns
+ * YES when writes are available (daemon backend present) and records an audit
+ * entry. Used for Create, Modify and Delete alike — the daemon is the authority
+ * on whether the operation is actually allowed (SO_PEERCRED / lpadmin).
  */
 - (BOOL)confirmPrivilegeForOperation:(NSString *)operation
                               target:(NSString *)target
                              command:(NSString *)command;
-
-/**
- * Authorize a destructive (irreversible) operation. Behaves like the
- * standard variant; the daemon is the authority on whether it is allowed.
- * Use this for Delete Printer.
- */
-- (BOOL)confirmPrivilegeForDestructiveOperation:(NSString *)operation
-                                         target:(NSString *)target
-                                        command:(NSString *)command;
 
 /** Show the result of an operation in an alert sheet. */
 - (void)showOperationResultWithSuccessMessage:(nullable NSString *)successMessage

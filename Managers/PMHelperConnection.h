@@ -11,7 +11,6 @@
 /* PMHelperConnection.h
  *
  * Socket client for the printmanagerd Unix domain socket.
- * Replaces the NSTask fork+exec path when PM_USE_DAEMON=1.
  *
  * Thread safety: safe to call from any background thread — each call
  * opens a new connection, sends a request, reads the response, and closes.
