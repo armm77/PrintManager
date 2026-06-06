@@ -67,4 +67,4 @@ jobs:
           export PATH="/Developer/Tools:/usr/NextSpace/bin:/Library/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
           make clean || true
-          make messages=yes
+          make 
