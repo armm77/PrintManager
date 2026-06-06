@@ -49,3 +49,22 @@ jobs:
         cd nextspace/Packaging/Sources
         sudo ./8_build_Frameworks.sh
 
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Build PrintManager
+      run: |
+          set -e
+
+          if [ -f /Developer/Makefiles/GNUstep.sh ]; then
+            . /Developer/Makefiles/GNUstep.sh
+          elif [ -f /usr/share/GNUstep/Makefiles/GNUstep.sh ]; then
+            . /usr/share/GNUstep/Makefiles/GNUstep.sh
+          elif [ -f /usr/NextSpace/Library/Makefiles/GNUstep.sh ]; then
+            . /usr/NextSpace/Library/Makefiles/GNUstep.sh
+          fi
+
+          export PATH="/Developer/Tools:/usr/NextSpace/bin:/Library/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+          make clean || true
+          make messages=yes
