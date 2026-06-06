@@ -67,6 +67,14 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSDictionary *)readPPDForPrinterName:(NSString *)name;
 - (BOOL)printTestPageForPrinter:(NSString *)name error:(NSError * _Nullable * _Nullable)error;
 
+/** Reads the full PPD option set for a printer via the daemon.
+ *  Returns an array of { keyword, label, default, choices } dictionaries. */
+- (NSArray *)readPPDOptionsForPrinterName:(NSString *)name;
+
+/** Applies PPD option defaults (keyword → choice keyword) to a printer. */
+- (BOOL)setPrinterWithName:(NSString *)name
+                   options:(NSDictionary *)options
+                     error:(NSError * _Nullable * _Nullable)error;
 
 NS_ASSUME_NONNULL_END
 @end

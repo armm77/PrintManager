@@ -267,6 +267,9 @@ static NSArray *PMModelCatalog(void)
                              cachedInfo:(nullable NSDictionary *)cachedInfo;
 - (void)_startModifyDriverLoadForPrinter:(NSString *)printerName
                               cachedInfo:(nullable NSDictionary *)cachedInfo;
+- (void)_populateOptionsBoxWithPPDOptions:(NSArray *)ppdOptions;
+- (NSDictionary *)_collectSelectedOptions;
+- (NSDictionary *)_savedOptionValuesForPrinter:(NSString *)printer;
 @end
 
 
@@ -304,6 +307,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         _allAvailableModels          = [[NSArray alloc] init];
         _modifyAllAvailableModels    = [[NSArray alloc] init];
         _paperSizes = [PMPaperSize builtinPaperSizes];
+        _modifyOptionPopups = [[NSMutableDictionary alloc] init];
         _inCreateMode     = YES;
     }
     return self;
@@ -2072,6 +2076,17 @@ static NSCharacterSet *sPrinterNameForbidden(void)
                 [self _applyDriverLoadResult:modelsResult];
             });
         }
+
+        /* Phase 3 (isolated): driver options are read LAST, after Make/Model
+         * have already been dispatched above.  A slow or failing options read
+         * therefore can never delay or break the driver popups. */
+        NSArray *ppdOptions = hasPPD
+            ? [self->_printerManager readPPDOptionsForPrinterName:printerName]
+            : [NSArray array];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![[self modifyWindowPrinterName] isEqualToString:printerName]) return;
+            [self _populateOptionsBoxWithPPDOptions:ppdOptions];
+        });
     });
 }
 
@@ -2159,6 +2174,144 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         [modifyRawInfoTextView setString:appended];
     }
     [self updateModifyApplyButtonState];
+}
+
+/* Effective per-printer option values from lpoptions (these override the PPD
+ * *Default).  The daemon writes choices to /etc/cups/lpoptions, so reopening
+ * Modify must preselect the lpoptions value, not the factory PPD default.
+ * Reads the system file (the daemon's target) then the user file, user wins. */
+- (NSDictionary *)_savedOptionValuesForPrinter:(NSString *)printer
+{
+    NSMutableDictionary *vals = [NSMutableDictionary dictionary];
+    if (![printer length]) return vals;
+
+    NSString *home = NSHomeDirectory();
+    NSArray *paths = [NSArray arrayWithObjects:
+        @"/etc/cups/lpoptions",
+        [home stringByAppendingPathComponent:@".cups/lpoptions"], nil];
+
+    for (NSString *path in paths) {
+        NSString *content = [NSString stringWithContentsOfFile:path
+                                                      encoding:NSUTF8StringEncoding
+                                                         error:NULL];
+        if (![content length]) continue;
+        for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
+            NSArray *raw = [[line stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceCharacterSet]]
+                componentsSeparatedByCharactersInSet:
+                [NSCharacterSet whitespaceCharacterSet]];
+            NSMutableArray *tok = [NSMutableArray array];
+            for (NSString *t in raw) if ([t length]) [tok addObject:t];
+            if ([tok count] < 2) continue;
+
+            NSString *kind = [tok objectAtIndex:0];
+            if (![kind isEqualToString:@"Dest"] && ![kind isEqualToString:@"Default"])
+                continue;
+            NSString *name = [tok objectAtIndex:1];
+            NSRange slash = [name rangeOfString:@"/"];   /* strip "/instance" */
+            if (slash.location != NSNotFound) name = [name substringToIndex:slash.location];
+            if (![name isEqualToString:printer]) continue;
+
+            for (NSUInteger i = 2; i < [tok count]; i++) {
+                NSString *kv = [tok objectAtIndex:i];
+                NSRange eq = [kv rangeOfString:@"="];
+                if (eq.location == NSNotFound || eq.location == 0) continue;
+                NSString *k = [kv substringToIndex:eq.location];
+                NSString *v = [kv substringFromIndex:(eq.location + 1)];
+                if ([k length] && [v length]) [vals setObject:v forKey:k];
+            }
+        }
+    }
+    return vals;
+}
+
+/* ── Driver options popups (Phase 3) ──────────────────────────────
+ * Populates the named NSPopUpButtons inside the "Options Drivers" box from
+ * the printer's PPD options.  The popups live in Gorm (like Make, Model and
+ * Paper Size); this code only fills them.  To expose another option: add a
+ * popup in Gorm, declare its outlet, and add one line to the keyword→popup
+ * table below.
+ *
+ * Each popup item carries its PPD choice keyword as representedObject; the
+ * PPD option keyword is the key in _modifyOptionPopups, read on save by
+ * _collectSelectedOptions.  An option the printer does not expose leaves its
+ * popup disabled showing "Not available".  PageSize is intentionally never
+ * mapped here — that is the dedicated Paper Size popup. */
+- (void)_populateOptionsBoxWithPPDOptions:(NSArray *)ppdOptions
+{
+    [_modifyOptionPopups removeAllObjects];
+    if (![ppdOptions isKindOfClass:[NSArray class]])
+        ppdOptions = [NSArray array];
+
+    /* Values the user actually saved (lpoptions) override the PPD factory
+     * defaults — preselect these so reopening Modify shows the saved choice. */
+    NSDictionary *saved = [self _savedOptionValuesForPrinter:
+                           [self modifyWindowPrinterName]];
+
+    /* keyword → Gorm popup outlet.  Add a row to expose another option. */
+    NSMutableDictionary *slots = [NSMutableDictionary dictionary];
+    if (modifyResolutionPopup) [slots setObject:modifyResolutionPopup forKey:@"Resolution"];
+    if (modifyDuplexPopup)     [slots setObject:modifyDuplexPopup     forKey:@"Duplex"];
+    if (modifyInputSlotPopup)  [slots setObject:modifyInputSlotPopup  forKey:@"InputSlot"];
+
+    /* Index PPD options by keyword for O(1) lookup. */
+    NSMutableDictionary *byKw = [NSMutableDictionary dictionary];
+    for (NSDictionary *opt in ppdOptions) {
+        if (![opt isKindOfClass:[NSDictionary class]]) continue;
+        NSString *kw = [opt objectForKey:@"keyword"];
+        if ([kw length]) [byKw setObject:opt forKey:kw];
+    }
+
+    for (NSString *kw in slots) {
+        NSPopUpButton *pop = [slots objectForKey:kw];
+        if (![pop respondsToSelector:@selector(removeAllItems)]) continue;
+        [pop removeAllItems];
+
+        NSDictionary *opt     = [byKw objectForKey:kw];
+        NSArray      *choices = [opt objectForKey:@"choices"];
+        if (![opt isKindOfClass:[NSDictionary class]] ||
+            ![choices isKindOfClass:[NSArray class]] || [choices count] == 0) {
+            /* Printer does not expose this option — show it disabled. */
+            [pop addItemWithTitle:NSLocalizedString(@"Not available",
+                                                    @"Driver option not available")];
+            [pop setEnabled:NO];
+            continue;
+        }
+
+        NSString *def    = [opt objectForKey:@"default"];
+        NSString *cur    = [saved objectForKey:kw];   /* lpoptions override */
+        NSString *want   = [cur length] ? cur : def;
+        NSInteger selIdx = 0;
+        for (NSUInteger c = 0; c < [choices count]; c++) {
+            NSDictionary *choice = [choices objectAtIndex:c];
+            NSString *ck = [choice objectForKey:@"keyword"];
+            NSString *cl = [choice objectForKey:@"label"];
+            if (![ck length]) continue;
+            if (![cl length]) cl = ck;
+            [pop addItemWithTitle:cl];
+            [[pop itemAtIndex:([pop numberOfItems] - 1)] setRepresentedObject:ck];
+            if ([want length] && [ck isEqualToString:want])
+                selIdx = [pop numberOfItems] - 1;
+        }
+        if ([pop numberOfItems] > 0) [pop selectItemAtIndex:selIdx];
+        [pop setEnabled:YES];
+
+        /* Remember keyword ↔ popup so _collectSelectedOptions can read it. */
+        [_modifyOptionPopups setObject:pop forKey:kw];
+    }
+}
+
+- (NSDictionary *)_collectSelectedOptions
+{
+    NSMutableDictionary *opts = [NSMutableDictionary dictionary];
+    for (NSString *kw in _modifyOptionPopups) {
+        NSPopUpButton *pop = [_modifyOptionPopups objectForKey:kw];
+        if (![pop isKindOfClass:[NSPopUpButton class]] || ![pop isEnabled]) continue;
+        id rep = [[pop selectedItem] representedObject];
+        if ([rep isKindOfClass:[NSString class]] && [(NSString *)rep length] > 0)
+            [opts setObject:rep forKey:kw];
+    }
+    return opts;
 }
 
 - (BOOL)applyModifyChangesAndClose:(BOOL)close sender:(id)sender
@@ -2267,6 +2420,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     NSString *bgModel = [model copy];
     NSString *bgLoc   = [location copy];
     NSString *bgDesc  = [printerDescription copy];
+    NSDictionary *bgOptions = [self _collectSelectedOptions];
 
     /* Run ALL helper operations in background — eliminates ~800ms UI block.
      * modify-printer is now async too: the window closes immediately while
@@ -2322,6 +2476,11 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
         if ([bgMedia length] > 0 && s->_modifyBgSeq == mySeq) {
             if (![mm setPrinterWithName:bgNamem paperSize:bgMedia error:&eStep] && eStep) [stepErrors addObject:[eStep localizedDescription]];
+            eStep = nil;
+        }
+
+        if ([bgOptions count] > 0 && s->_modifyBgSeq == mySeq) {
+            if (![mm setPrinterWithName:bgNamem options:bgOptions error:&eStep] && eStep) [stepErrors addObject:[eStep localizedDescription]];
             eStep = nil;
         }
 
@@ -2414,6 +2573,13 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 {
     /* Paper Size is informational only — no action needed */
 }
+
+/* Driver-option popups (Phase 3).  Like Paper Size, these are informational:
+ * the selection is read on save by _collectSelectedOptions.  The actions exist
+ * so each popup is wired in Gorm exactly like Make / Model / Paper Size. */
+- (IBAction)modifyResolutionPopupChanged:(id)sender { (void)sender; }
+- (IBAction)modifyDuplexPopupChanged:(id)sender     { (void)sender; }
+- (IBAction)modifyInputSlotPopupChanged:(id)sender  { (void)sender; }
 
 
 - (IBAction)modifyModelPopupChanged:(id)sender
@@ -2859,6 +3025,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     [_cachedPrinterInfoTime             release];
     [_modifyWindowOriginalModelName     release];
     [_modifyWindowOriginalModelDisplayName release];
+    [_modifyOptionPopups                release];
     [super dealloc];
 #endif
 }

@@ -218,6 +218,52 @@
         [NSArray arrayWithObjects:@"resume-job", @"--job", jobID, nil] error:error];
 }
 
+- (NSArray *)readPPDOptionsForPrinter:(NSString *)name
+                                error:(NSError **)error
+{
+    /* Request only the special "options" key so the daemon parses every
+     * *OpenUI group and skips the lightweight scalar-key path. */
+    NSDictionary *params = [NSDictionary dictionaryWithObject:@"options"
+                                                       forKey:@PMDaemonParamKeys];
+    NSError *connError = nil;
+    NSDictionary *response = [[self connection] sendAction:@PMDaemonActionReadPPD
+                                                   printer:name
+                                                    params:params
+                                                     error:&connError];
+    if (!response || ![[response objectForKey:@"ok"] boolValue]) {
+        if (error) *error = connError;
+#ifdef DEBUG
+        NSLog(@"[readPPDOptions] daemon error: %@", [connError localizedDescription]);
+#endif
+        return [NSArray array];
+    }
+    NSDictionary *data = [response objectForKey:@"data"];
+    if (![data isKindOfClass:[NSDictionary class]]) return [NSArray array];
+    NSArray *opts = [data objectForKey:@"options"];
+    return [opts isKindOfClass:[NSArray class]] ? opts : [NSArray array];
+}
+
+- (BOOL)setPrinterOptions:(NSDictionary *)options
+               forPrinter:(NSString *)name
+                    error:(NSError **)error
+{
+    if (![options isKindOfClass:[NSDictionary class]] || [options count] == 0)
+        return YES;   /* nothing to apply */
+
+    /* modify-printer accepts an "options" dict and applies each pair to the
+     * PPD default + lpoptions. Sent as a nested params value (dispatchArguments:
+     * only models flat --flag value pairs). Literal "options" key avoids any
+     * dependency on the PMDaemonParamOptions macro in this file. */
+    NSDictionary *params = [NSDictionary dictionaryWithObject:options
+                                                       forKey:@"options"];
+    NSDictionary *response = [[self connection] sendAction:@PMDaemonActionModifyPrinter
+                                                   printer:name
+                                                    params:params
+                                                     error:error];
+    if (!response) return NO;
+    return [[response objectForKey:@"ok"] boolValue];
+}
+
 - (void)dealloc
 {
 #if !__has_feature(objc_arc)

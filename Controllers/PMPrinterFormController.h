@@ -70,6 +70,12 @@ NS_ASSUME_NONNULL_BEGIN
     IBOutlet NSButton     *modifyCancelButton;
     IBOutlet NSButton     *modifyDeleteButton;
 
+    /* "Options Drivers" box (Phase 3) — popups laid out in Gorm, filled by code */
+    IBOutlet NSBox         *modifyOptionsBox;
+    IBOutlet NSPopUpButton *modifyResolutionPopup;
+    IBOutlet NSPopUpButton *modifyDuplexPopup;
+    IBOutlet NSPopUpButton *modifyInputSlotPopup;
+
     /* CreatePrinter.gorm outlets */
     IBOutlet NSWindow     *createPrinterWindow;
     IBOutlet NSTextField  *createNameTextField;
@@ -106,6 +112,9 @@ NS_ASSUME_NONNULL_BEGIN
     /* Tracks whether the printer was the system default when Modify opened.
      * Used to detect "was default → user unchecked" and select a new default. */
     BOOL      _modifyWindowWasDefault;
+
+    /* keyword → NSPopUpButton map for the driver-option popups (Phase 3). */
+    NSMutableDictionary *_modifyOptionPopups;
 }
 
 /** Injected by PrintManagerController. */
@@ -143,6 +152,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (IBAction)modifyPaperSizePopupChanged:(id)sender;
 - (IBAction)modifyModelPopupChanged:(id)sender;
 - (IBAction)modifyMakePopupChanged:(id)sender;
+- (IBAction)modifyResolutionPopupChanged:(id)sender;
+- (IBAction)modifyDuplexPopupChanged:(id)sender;
+- (IBAction)modifyInputSlotPopupChanged:(id)sender;
 - (IBAction)deleteModifiedPrinter:(id)sender;
 
 /** Cancel — closes the Modify window without saving. */

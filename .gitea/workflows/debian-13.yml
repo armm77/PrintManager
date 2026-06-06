@@ -17,9 +17,6 @@ jobs:
         apt-get update
         apt-get install -y --no-install-recommends ca-certificates git nodejs
 
-    - name: Checkout repository
-      uses: actions/checkout@v4
-
     - name: APT update
       run: |
         apt-get update
@@ -49,10 +46,9 @@ jobs:
         cd nextspace/Packaging/Sources
         ./8_build_Frameworks.sh
 
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
     - name: Build PrintManager
       run: |
-        echo "cd"
-        cd
-        echo "pwd"
-        pwd
-        echo "Hola Mundo"
+        make

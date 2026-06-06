@@ -83,6 +83,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)holdJobWithID:(NSString *)jobID error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)resumeJobWithID:(NSString *)jobID error:(NSError * _Nullable * _Nullable)error;
 
+/** Reads the full set of user-selectable PPD options for a printer
+ *  (sends read-ppd with keys "options"; runs as root in the daemon).
+ *  Returns an array of { keyword, label, default, choices:[{keyword,label}] }
+ *  dictionaries; empty on error. */
+- (NSArray *)readPPDOptionsForPrinter:(NSString *)name
+                                error:(NSError * _Nullable * _Nullable)error;
+
+/** Applies a set of PPD option defaults in one modify-printer request.
+ *  options maps PPD option keyword → choice keyword
+ *  (e.g. @{ @"Resolution": @"600dpi", @"Duplex": @"DuplexNoTumble" }). */
+- (BOOL)setPrinterOptions:(NSDictionary *)options
+               forPrinter:(NSString *)name
+                    error:(NSError * _Nullable * _Nullable)error;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -388,6 +388,27 @@
     return [_privilegedHelperClient readPPDForPrinter:name error:nil];
 }
 
+- (NSArray *)readPPDOptionsForPrinterName:(NSString *)name
+{
+    return [_privilegedHelperClient readPPDOptionsForPrinter:name error:nil];
+}
+
+- (BOOL)setPrinterWithName:(NSString *)name
+                   options:(NSDictionary *)options
+                     error:(NSError **)error
+{
+    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
+    if (![self validatePrinterName:name error:error]) return NO;
+    if (![options count]) return YES;   /* nothing to apply */
+    BOOL ok = [_privilegedHelperClient setPrinterOptions:options
+                                              forPrinter:name
+                                                   error:error];
+    [self notifyDelegateOperation:
+        NSLocalizedString(@"Set Printer Options", @"Set printer options operation")
+                        succeeded:ok error:(error ? *error : nil)];
+    return ok;
+}
+
 - (BOOL)setDefaultPrinterWithName:(NSString *)name error:(NSError **)error
 {
     if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
