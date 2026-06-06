@@ -46,9 +46,44 @@ jobs:
         cd nextspace/Packaging/Sources
         ./8_build_Frameworks.sh
 
+          - name: Configure NEXTSPACE environment
+        run: |
+          set -e
+
+          if [ -f /Developer/Makefiles/GNUstep.sh ]; then
+            . /Developer/Makefiles/GNUstep.sh
+          elif [ -f /usr/share/GNUstep/Makefiles/GNUstep.sh ]; then
+            . /usr/share/GNUstep/Makefiles/GNUstep.sh
+          elif [ -f /usr/NextSpace/Library/Makefiles/GNUstep.sh ]; then
+            . /usr/NextSpace/Library/Makefiles/GNUstep.sh
+          fi
+
+          export PATH="/Developer/Tools:/usr/NextSpace/bin:/Library/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+          echo "PATH=$PATH"
+          echo "GNUSTEP_MAKEFILES=$GNUSTEP_MAKEFILES"
+          which pl2link || true
+
     - name: Checkout repository
       uses: actions/checkout@v4
 
     - name: Build PrintManager
       run: |
-        make
+          set -e
+
+          if [ -f /Developer/Makefiles/GNUstep.sh ]; then
+            . /Developer/Makefiles/GNUstep.sh
+          elif [ -f /usr/share/GNUstep/Makefiles/GNUstep.sh ]; then
+            . /usr/share/GNUstep/Makefiles/GNUstep.sh
+          elif [ -f /usr/NextSpace/Library/Makefiles/GNUstep.sh ]; then
+            . /usr/NextSpace/Library/Makefiles/GNUstep.sh
+          fi
+
+          export PATH="/Developer/Tools:/usr/NextSpace/bin:/Library/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+
+          echo "Checking pl2link..."
+          which pl2link
+          pl2link --help || true
+
+          make clean || true
+          make messages=yes
