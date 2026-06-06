@@ -170,12 +170,6 @@ typedef void (^PMDevicesCompletionBlock)(NSArray<PMDevice *> * _Nullable devices
  * Requires an authenticated (root) connection — used by the printmanagerd
  * daemon, which runs as root.
  */
-- (BOOL)addModifyPrinterWithName:(NSString *)name
-                       deviceURI:(nullable NSString *)deviceURI
-                           model:(nullable NSString *)model
-                        location:(nullable NSString *)location
-                     description:(nullable NSString *)description
-                           error:(NSError **)error;
 
 /**
  * Sends IPP_OP_CUPS_DELETE_PRINTER.

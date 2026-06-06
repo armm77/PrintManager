@@ -176,10 +176,6 @@
     [self showQueueForPrinter:printer];
 }
 
-- (void)showQueueForAllPrinters
-{
-    [self showQueueForPrinter:nil];
-}
 
 - (void)showQueueForPrinter:(PMPrinter *)printer
 {

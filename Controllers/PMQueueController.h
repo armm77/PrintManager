@@ -54,9 +54,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (IBAction)showQueue:(id)sender;
 - (void)showQueueForPrinter:(nullable PMPrinter *)printer;
 
-/** Convenience — opens the queue showing all printers' jobs. */
-- (void)showQueueForAllPrinters;
-
 /** Reload jobs from CUPS for the current printer. */
 - (IBAction)refreshQueue:(nullable id)sender;
 
