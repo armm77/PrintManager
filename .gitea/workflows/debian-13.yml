@@ -46,8 +46,8 @@ jobs:
         cd nextspace/Packaging/Sources
         ./8_build_Frameworks.sh
 
-          - name: Configure NEXTSPACE environment
-        run: |
+    - name: Configure NEXTSPACE environment
+      run: |
           set -e
 
           if [ -f /Developer/Makefiles/GNUstep.sh ]; then
