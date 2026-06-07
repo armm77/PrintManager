@@ -97,18 +97,18 @@
     return YES;
 }
 
-/* ── MÓDULO QUEUE — jobsForPrinter migrado a PMCUPSClient ───────────
+/* ── QUEUE MODULE — jobsForPrinter migrated to PMCUPSClient ─────────
  *
- * ANTES: lpstat -o <printer>  (1 subprocess, parseo incompleto)
- *        Campos faltantes: título real, estado detallado, fecha
+ * BEFORE: lpstat -o <printer>  (1 subprocess, incomplete parsing)
+ *         Missing fields: real title, detailed state, date
  *
- * AHORA: cupsGetJobs2()  (IPC directo, structs cups_job_t completos)
- *        Campos disponibles: id, dest, user, title, format, state,
- *                            size, priority, completed_time
+ * NOW: cupsGetJobs2()  (direct IPC, full cups_job_t structs)
+ *      Available fields: id, dest, user, title, format, state,
+ *                        size, priority, completed_time
  *
- * La firma pública es sincrónica — PMQueueController ya llama este
- * método desde un hilo de fondo vía NSThread/GCD.
- * ─────────────────────────────────────────────────────────────── */
+ * The public signature is synchronous — PMQueueController already calls
+ * this method from a background thread via NSThread/GCD.
+ * ────────────────────────────────────────────────────────────────── */
 
 - (NSArray *)jobsForPrinter:(NSString *)printerName
                       error:(NSError * _Nullable * _Nullable)error
@@ -129,19 +129,19 @@
     return jobs;
 }
 
-/* ── MÓDULO QUEUE — write ops migradas a PMCUPSClient ───────────────
+/* ── QUEUE MODULE — write ops migrated to PMCUPSClient ─────────────
  *
- * ANTES: cancel <jobid>  /  lp -i <jobid> -H hold/resume
- *        Flujo: app → NSTask → subprocess (1 fork por operación)
- *        (legacy helper path: app → NSTask → helper → subprocess — removed)
+ * BEFORE: cancel <jobid>  /  lp -i <jobid> -H hold/resume
+ *         Flow: app → NSTask → subprocess (1 fork per operation)
+ *         (legacy helper path: app → NSTask → helper → subprocess — removed)
  *
- * AHORA: IPP_OP_CANCEL_JOB / IPP_OP_HOLD_JOB / IPP_OP_RELEASE_JOB
- *        Flujo: app → cupsDoRequest → cupsd socket (0 forks)
+ * NOW: IPP_OP_CANCEL_JOB / IPP_OP_HOLD_JOB / IPP_OP_RELEASE_JOB
+ *      Flow: app → cupsDoRequest → cupsd socket (0 forks)
  *
- * No requieren root — cualquier usuario puede operar sus propios jobs,
- * por lo que estas operaciones van directas a libcups sin pasar por el
- * daemon de privilegio.
- * ─────────────────────────────────────────────────────────────── */
+ * These do not require root — any user can operate on their own jobs,
+ * so they go straight to libcups without passing through the privilege
+ * daemon.
+ * ────────────────────────────────────────────────────────────────── */
 
 - (BOOL)deleteJobWithID:(NSString *)jobID error:(NSError * _Nullable * _Nullable)error
 {

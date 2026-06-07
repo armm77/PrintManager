@@ -26,7 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
 /**
  * PrintManagerController — application coordinator (app delegate).
  *
- * Responsibilities after Fase 4 refactoring:
+ * Responsibilities after Phase 4 refactoring:
  *   - NSApp delegate (applicationDidFinishLaunching:, windowWillClose:)
  *   - Menu validation and menu-item state
  *   - Security / privilege window actions
@@ -40,11 +40,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface PrintManagerController : NSObject
     <NSApplicationDelegate, NSWindowDelegate>
 {
-    /* ── Menu items wired in MainMenu.gorm ──────────────────────── */
     IBOutlet NSMenuItem *_printersMenuItem;
-    IBOutlet NSMenuItem *_securityStatusMenuItem;
-    IBOutlet NSMenuItem *_securitySessionMenuItem;
-    IBOutlet NSMenuItem *_diagnosticsMenuItem;
 
 @private
     /* ── Managers (owned here, injected into sub-controllers) ───── */
@@ -70,7 +66,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)windowWillClose:(NSNotification *)notification;
 
 /* ── Menu wiring ─────────────────────────────────────────────────── */
-- (void)connectPrintersMenuItemInMenu:(NSMenu *)menu;
+- (void)wireMenuActionsInMenu:(NSMenu *)menu;
 - (void)stabilizePrintersMenuItem:(id)sender;
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem;
 

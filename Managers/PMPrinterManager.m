@@ -117,17 +117,17 @@
     return NO;
 }
 
-/* ── MÓDULO LISTADO — migrado a PMCUPSClient ─────────────────────
+/* ── LISTING MODULE — migrated to PMCUPSClient ─────────────────
  *
- * ANTES: lpstat -p -d -v -a -l  (1 subprocess, parseo frágil de texto)
- * AHORA: cupsGetDests2()         (IPC directo, structs tipados)
+ * BEFORE: lpstat -p -d -v -a -l  (1 subprocess, fragile text parsing)
+ * NOW: cupsGetDests2()           (direct IPC, typed structs)
  *
- * Ganancia:
- *   - Sin fork/exec
- *   - Sin parseo de texto sensible al locale
- *   - Todos los campos (state, uri, description, location, shared,
- *     accepting, default) en una sola llamada
- * ─────────────────────────────────────────────────────────────── */
+ * Benefits:
+ *   - No fork/exec
+ *   - No locale-sensitive text parsing
+ *   - All fields (state, uri, description, location, shared,
+ *     accepting, default) in a single call
+ * ────────────────────────────────────────────────────────────────── */
 
 - (NSArray *)availablePrintersWithError:(NSError **)error
 {
@@ -148,9 +148,9 @@
     return printers;
 }
 
-/* ANTES: lpstat -d  (1 subprocess, parseo de texto)
- * AHORA: cupsGetDests2() ya devuelve is_default en cada dest —
- *        extraemos el nombre del printer marcado como default.        */
+/* BEFORE: lpstat -d  (1 subprocess, text parsing)
+ * NOW: cupsGetDests2() already returns is_default on each dest —
+ *      we extract the name of the printer marked as default.          */
 
 - (NSString *)defaultPrinterNameWithError:(NSError **)error
 {
@@ -161,12 +161,12 @@
     return nil;
 }
 
-/* ANTES: lpinfo -v  (1 subprocess, parseo de texto)
- * AHORA: IPP_OP_CUPS_GET_DEVICES via PMCUPSClient (IPC directo)
+/* BEFORE: lpinfo -v  (1 subprocess, text parsing)
+ * NOW: IPP_OP_CUPS_GET_DEVICES via PMCUPSClient (direct IPC)
  *
- * La firma pública es sincrónica para mantener compatibilidad con
- * PMPrinterFormController que llama este método desde un hilo de fondo.
- * Internamente bloqueamos hasta que el completion block regrese.       */
+ * The public signature is synchronous to keep compatibility with
+ * PMPrinterFormController, which calls this method from a background thread.
+ * Internally we block until the completion block returns.              */
 
 - (NSArray *)availableDevicesWithError:(NSError **)error
 {
@@ -195,12 +195,12 @@
     return result ? result : [NSArray array];
 }
 
-/* ANTES: lpinfo -m  (1 subprocess, 3-15 s de espera)
- * AHORA: IPP_OP_CUPS_GET_PPDS via PMCUPSClient con caché en memoria
+/* BEFORE: lpinfo -m  (1 subprocess, 3-15 s wait)
+ * NOW: IPP_OP_CUPS_GET_PPDS via PMCUPSClient with in-memory cache
  *
- * La firma sincrónica se mantiene para compatibilidad con el hilo de
- * fondo existente en PMPrinterFormController._backgroundLoadCreatePrinterData.
- * La caché hace que la segunda llamada (y siguientes) sea instantánea. */
+ * The synchronous signature is kept for compatibility with the existing
+ * background thread in PMPrinterFormController._backgroundLoadCreatePrinterData.
+ * The cache makes the second call (and later ones) instantaneous.     */
 
 - (NSArray *)availableDriverModelsWithError:(NSError **)error
 {
@@ -229,17 +229,17 @@
     return result ? result : [NSArray array];
 }
 
-/* ── Métodos legacy internos eliminados ──────────────────────────
+/* ── Internal legacy methods removed ─────────────────────
  *
- * Los métodos privados siguientes se eliminan porque su lógica
- * está ahora consolidada en PMCUPSClient.getPrintersWithError:
+ * The following private methods are removed because their logic is
+ * now consolidated in PMCUPSClient.getPrintersWithError:
  *
- *   -mergeDeviceURIsIntoPrinters:error:      (reemplazado por cupsGetDests2)
- *   -mergePrinterDetailsIntoPrinters:        (reemplazado por cupsGetDests2)
- *   -mergeAcceptingStatesIntoPrinters:       (reemplazado por cupsGetDests2)
+ *   -mergeDeviceURIsIntoPrinters:error:      (replaced by cupsGetDests2)
+ *   -mergePrinterDetailsIntoPrinters:        (replaced by cupsGetDests2)
+ *   -mergeAcceptingStatesIntoPrinters:       (replaced by cupsGetDests2)
  *
- * No se exponen en el header — eliminación segura.
- * ─────────────────────────────────────────────────────────────── */
+ * Not exposed in the header — safe to remove.
+ * ────────────────────────────────────────────────────────────────── */
 
 /* ── Write operations ────────────────────────────────────────────── */
 
@@ -474,7 +474,7 @@
 
 - (BOOL)printTestPageForPrinter:(NSString *)name error:(NSError **)error
 {
-    /* ── MÓDULO TEST — cupsPrintFile2, sin subprocesos ───────────── */
+    /* ── TEST MODULE — cupsPrintFile2, no subprocesses ───────────── */
     if (![self validatePrinterName:name error:error]) return NO;
 
     NSString *testPage = [self firstExistingTestPagePathForPrinter:name];

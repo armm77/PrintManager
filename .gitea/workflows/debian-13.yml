@@ -12,15 +12,11 @@ jobs:
     runs-on: debian-13
 
     steps:
-    - name: Prepare container
-      run: |
-        apt-get update
-        apt-get install -y --no-install-recommends ca-certificates git nodejs
-
-    - name: APT update
+    - name: APT update - Prepare container
       run: |
         apt-get update
         apt-get -y upgrade
+        apt-get -y install --no-install-recommends ca-certificates git nodejs
         apt-get -y install sudo curl cmake clang git
 
     - name: Build core libraries
@@ -55,10 +51,6 @@ jobs:
 
           if [ -f /Developer/Makefiles/GNUstep.sh ]; then
             . /Developer/Makefiles/GNUstep.sh
-          elif [ -f /usr/share/GNUstep/Makefiles/GNUstep.sh ]; then
-            . /usr/share/GNUstep/Makefiles/GNUstep.sh
-          elif [ -f /usr/NextSpace/Library/Makefiles/GNUstep.sh ]; then
-            . /usr/NextSpace/Library/Makefiles/GNUstep.sh
           fi
 
           export PATH="/Developer/Tools:/usr/NextSpace/bin:/Library/bin:/usr/local/bin:/usr/bin:/bin:$PATH"

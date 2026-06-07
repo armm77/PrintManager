@@ -133,7 +133,9 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
     /* Remove stale socket file if present */
     unlink(PM_DAEMON_SOCKET_PATH);
 
-    _listenFd = socket(AF_UNIX, SOCK_STREAM, 0);
+    /* SOCK_CLOEXEC: the listening socket must not leak into any process the
+     * daemon might exec. Set close-on-exec atomically at creation. */
+    _listenFd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (_listenFd < 0) {
         if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain
                                                 code:errno
@@ -187,11 +189,14 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
 
     struct sockaddr_un clientAddr;
     socklen_t clientLen = sizeof(clientAddr);
-    int connFd = accept(_listenFd, (struct sockaddr *)&clientAddr, &clientLen);
+    /* accept4 + SOCK_CLOEXEC: set close-on-exec atomically on the accepted
+     * connection as well, so it cannot leak across a later exec. */
+    int connFd = accept4(_listenFd, (struct sockaddr *)&clientAddr, &clientLen,
+                         SOCK_CLOEXEC);
 
     if (connFd < 0) {
         if (errno == EINTR) return;  /* signal received — let caller check g_running */
-        syslog(LOG_ERR, "accept() error: %s", strerror(errno));
+        syslog(LOG_ERR, "accept4() error: %s", strerror(errno));
         return;
     }
 

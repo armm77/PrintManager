@@ -18,9 +18,9 @@
 #include <cups/ppd.h>
 
 /*
- * ERROR 1 FIX: PMCUPSClientErrorDomain ya está declarado como 'extern' en
- * PMErrorDomain.h y definido en PMErrorDomain.m.  No re-declarar aquí.
- * La declaración 'static' en una TU conflicta con 'extern' en el header.
+ * ERROR 1 FIX: PMCUPSClientErrorDomain is already declared 'extern' in
+ * PMErrorDomain.h and defined in PMErrorDomain.m.  Do not re-declare it here.
+ * The 'static' declaration in a TU conflicts with 'extern' in the header.
  */
 
 /* ── Internal constants ───────────────────────────────────────────── */

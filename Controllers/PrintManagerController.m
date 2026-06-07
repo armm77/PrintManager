@@ -20,6 +20,20 @@
 #import "../Managers/PMDiagnosticsManager.h"
 #import "../Models/PMMemory.h"
 
+/* Menu item identity. Set each item's `tag` to one of these values in
+ * MainMenu.gorm; the code wires target/action by tag (see
+ * wireMenuActionsInMenu:). A stable integer tag — not the localized title —
+ * keeps menu dispatch language-independent. */
+typedef NS_ENUM(NSInteger, PMMenuTag) {
+    PMMenuTagPrinters       = 3001,
+    PMMenuTagShowAuditLog   = 3002,
+    PMMenuTagOpenAuditLog   = 3003,
+    PMMenuTagRevealAuditLog = 3004,
+    PMMenuTagClearAuditLog  = 3005,
+    PMMenuTagSecurityStatus = 3006,
+    PMMenuTagDiagnostics    = 3007,
+};
+
 @implementation PrintManagerController
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -163,7 +177,7 @@
    Menu wiring
    ═══════════════════════════════════════════════════════════════════ */
 
-- (void)connectPrintersMenuItemInMenu:(NSMenu *)menu
+- (void)wireMenuActionsInMenu:(NSMenu *)menu
 {
     if (!menu) return;
     [menu setAutoenablesItems:NO];
@@ -171,198 +185,45 @@
     NSInteger count = [menu numberOfItems];
     for (NSInteger i = 0; i < count; i++) {
         NSMenuItem *item    = [menu itemAtIndex:i];
-        NSString   *title   = [item title];
         NSMenu     *submenu = [item submenu];
 
-        if ([title isEqualToString:@"Printers"]) {
+        /* Identify each item by its tag (set in MainMenu.gorm), never by its
+         * localized title, and wire the matching action. */
+        SEL action = NULL;
+        switch ([item tag]) {
+            case PMMenuTagPrinters:       action = @selector(showPrintersWindow:); break;
+            case PMMenuTagShowAuditLog:   action = @selector(showAuditLog:);       break;
+            case PMMenuTagOpenAuditLog:   action = @selector(openAuditLog:);       break;
+            case PMMenuTagRevealAuditLog: action = @selector(revealAuditLog:);     break;
+            case PMMenuTagClearAuditLog:  action = @selector(clearAuditLog:);      break;
+            case PMMenuTagSecurityStatus: action = @selector(showSecurityStatus:); break;
+            case PMMenuTagDiagnostics:    action = @selector(showDiagnostics:);    break;
+            default:                      break;
+        }
+
+        if (action) {
             if (submenu) { [item setSubmenu:nil]; submenu = nil; }
             [item setTarget:self];
-            [item setAction:@selector(showPrintersWindow:)];
+            [item setAction:action];
             [item setEnabled:YES];
-            _printersMenuItem = item;
+            if ([item tag] == PMMenuTagPrinters) _printersMenuItem = item;
         }
 
-        /* Audit log */
-        if ([self isClearAuditLogMenuTitle:title]) {
-            if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            [item setTarget:self]; [item setAction:@selector(clearAuditLog:)]; [item setEnabled:YES];
-        } else if ([self isOpenAuditLogMenuTitle:title]) {
-            if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            [item setTarget:self]; [item setAction:@selector(openAuditLog:)]; [item setEnabled:YES];
-        } else if ([self isRevealAuditLogMenuTitle:title]) {
-            if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            [item setTarget:self]; [item setAction:@selector(revealAuditLog:)]; [item setEnabled:YES];
-        } else if ([self isAuditLogMenuTitle:title]) {
-            if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            [item setTarget:self]; [item setAction:@selector(showAuditLog:)]; [item setEnabled:YES];
-        }
-
-        /* Diagnostics */
-        if ([self isDiagnosticsMenuTitle:title]) {
-            if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            [item setTarget:self]; [item setAction:@selector(showDiagnostics:)]; [item setEnabled:YES];
-            _diagnosticsMenuItem = item;
-        }
-
-        /* Security — all security menu items now show the one unified status
-         * (the daemon is the single backend; there is no separate "setup",
-         * "readiness" or "session" state to display). */
-        if ([self isSecurityReadinessMenuTitle:title] ||
-            [self isSecurityStatusMenuTitle:title]) {
-            if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            [item setTarget:self];
-            [item setAction:@selector(showSecurityStatus:)];
-            [item setEnabled:YES];
-            _securityStatusMenuItem = item;
-        }
-
-        if ([self isSecuritySessionMenuTitle:title]) {
-            if (submenu) { [item setSubmenu:nil]; submenu = nil; }
-            [item setTarget:self];
-            [item setAction:@selector(showSecurityStatus:)];
-            [item setEnabled:YES];
-            _securitySessionMenuItem = item;
-        }
-
-        if (submenu) [self connectPrintersMenuItemInMenu:submenu];
+        if (submenu) [self wireMenuActionsInMenu:submenu];
     }
 }
 
 - (void)stabilizePrintersMenuItem:(id)sender
 {
-    [self connectPrintersMenuItemInMenu:[NSApp mainMenu]];
-    if (_printersMenuItem) {
-        [_printersMenuItem setTarget:self];
-        [_printersMenuItem setAction:@selector(showPrintersWindow:)];
-        [_printersMenuItem setEnabled:YES];
-    }
-    if (_diagnosticsMenuItem) {
-        [_diagnosticsMenuItem setTarget:self];
-        [_diagnosticsMenuItem setAction:@selector(showDiagnostics:)];
-        [_diagnosticsMenuItem setEnabled:YES];
-    }
-    if (_securityStatusMenuItem) {
-        [_securityStatusMenuItem setTarget:self];
-        [_securityStatusMenuItem setAction:@selector(showSecurityStatus:)];
-        [_securityStatusMenuItem setEnabled:YES];
-    }
-    if (_securitySessionMenuItem) {
-        [_securitySessionMenuItem setTarget:self];
-        [_securitySessionMenuItem setAction:@selector(showSecurityStatus:)];
-        [_securitySessionMenuItem setEnabled:YES];
-    }
+    /* Re-assert the menu wiring. GNUstep can rebuild the main menu (for
+     * example after a window opens), dropping the target/action connections,
+     * so we re-apply them on launch and whenever the Printers window shows. */
+    [self wireMenuActionsInMenu:[NSApp mainMenu]];
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem
 {
     return YES;
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   Menu-title matchers (unchanged from original)
-   ═══════════════════════════════════════════════════════════════════ */
-
-- (NSString *)normalizedMenuTitle:(NSString *)title
-{
-    NSString *n = [[title stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
-    if ([n hasSuffix:@"..."]) n = [n substringToIndex:[n length] - 3];
-    if ([n hasSuffix:@"\u2026"]) n = [n substringToIndex:[n length] - 1];
-    return n;
-}
-
-- (BOOL)isSecurityReadinessMenuTitle:(NSString *)title
-{
-    NSString *n = [self normalizedMenuTitle:title];
-    return ([n isEqualToString:@"security readiness"] ||
-            [n isEqualToString:@"security readiness check"] ||
-            [n isEqualToString:@"readiness"] || [n isEqualToString:@"preflight"] ||
-            [n isEqualToString:@"verificacion de seguridad"] ||
-            [n isEqualToString:@"verificaci\u00f3n de seguridad"] ||
-            [n isEqualToString:@"listo para pruebas"]);
-}
-
-- (BOOL)isSecurityStatusMenuTitle:(NSString *)title
-{
-    NSString *n = [self normalizedMenuTitle:title];
-    return ([n isEqualToString:@"security status"] ||
-            [n isEqualToString:@"security setup"] ||
-            [n isEqualToString:@"security"] ||
-            [n isEqualToString:@"estado de seguridad"] ||
-            [n isEqualToString:@"configuracion de seguridad"] ||
-            [n isEqualToString:@"configuraci\u00f3n de seguridad"] ||
-            [n isEqualToString:@"seguridad"]);
-}
-
-- (BOOL)isSecuritySessionMenuTitle:(NSString *)title
-{
-    NSString *n = [self normalizedMenuTitle:title];
-    return ([n isEqualToString:@"security session"] ||
-            [n isEqualToString:@"privilege session"] ||
-            [n isEqualToString:@"current privilege session"] ||
-            [n isEqualToString:@"clear privilege session"] ||
-            [n isEqualToString:@"reset privilege session"] ||
-            [n isEqualToString:@"clear remembered privilege"] ||
-            [n isEqualToString:@"sesion de seguridad"] ||
-            [n isEqualToString:@"sesi\u00f3n de seguridad"] ||
-            [n isEqualToString:@"limpiar sesion de privilegios"] ||
-            [n isEqualToString:@"limpiar sesi\u00f3n de privilegios"] ||
-            [n isEqualToString:@"borrar privilegio recordado"]);
-}
-
-- (BOOL)isAuditLogMenuTitle:(NSString *)title
-{
-    NSString *n = [self normalizedMenuTitle:title];
-    return ([n isEqualToString:@"audit log"] || [n isEqualToString:@"operation log"] ||
-            [n isEqualToString:@"admin log"] ||
-            [n isEqualToString:@"registro de auditor\u00eda"] ||
-            [n isEqualToString:@"registro de auditoria"] ||
-            [n isEqualToString:@"log de auditor\u00eda"] ||
-            [n isEqualToString:@"log de auditoria"]);
-}
-
-- (BOOL)isClearAuditLogMenuTitle:(NSString *)title
-{
-    NSString *n = [self normalizedMenuTitle:title];
-    return ([n isEqualToString:@"clear audit log"] || [n isEqualToString:@"clear admin log"] ||
-            [n isEqualToString:@"limpiar auditor\u00eda"] ||
-            [n isEqualToString:@"limpiar auditoria"] ||
-            [n isEqualToString:@"borrar auditor\u00eda"] ||
-            [n isEqualToString:@"borrar auditoria"]);
-}
-
-- (BOOL)isOpenAuditLogMenuTitle:(NSString *)title
-{
-    NSString *n = [self normalizedMenuTitle:title];
-    return ([n isEqualToString:@"open audit log"] || [n isEqualToString:@"open admin log"] ||
-            [n isEqualToString:@"abrir auditor\u00eda"] ||
-            [n isEqualToString:@"abrir auditoria"] ||
-            [n isEqualToString:@"abrir log de auditor\u00eda"] ||
-            [n isEqualToString:@"abrir log de auditoria"]);
-}
-
-- (BOOL)isRevealAuditLogMenuTitle:(NSString *)title
-{
-    NSString *n = [self normalizedMenuTitle:title];
-    return ([n isEqualToString:@"reveal audit log"] ||
-            [n isEqualToString:@"show audit log in folder"] ||
-            [n isEqualToString:@"show audit log folder"] ||
-            [n isEqualToString:@"mostrar auditor\u00eda"] ||
-            [n isEqualToString:@"mostrar auditoria"] ||
-            [n isEqualToString:@"mostrar carpeta de auditor\u00eda"] ||
-            [n isEqualToString:@"mostrar carpeta de auditoria"]);
-}
-
-- (BOOL)isDiagnosticsMenuTitle:(NSString *)title
-{
-    NSString *n = [self normalizedMenuTitle:title];
-    return ([n isEqualToString:@"diagnostics"] ||
-            [n isEqualToString:@"printmanager diagnostics"] ||
-            [n isEqualToString:@"environment diagnostics"] ||
-            [n isEqualToString:@"diagn\u00f3stico"] ||
-            [n isEqualToString:@"diagnostico"] ||
-            [n isEqualToString:@"diagn\u00f3stico de entorno"] ||
-            [n isEqualToString:@"diagnostico de entorno"]);
 }
 
 /* ═══════════════════════════════════════════════════════════════════

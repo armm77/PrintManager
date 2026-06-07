@@ -12,19 +12,14 @@ jobs:
     runs-on: fedora-43
 
     steps:
-    - name: Prepare container
+    - name: DNF update - Prepare container
       run: |
         sudo dnf -y update
         sudo dnf -y install ca-certificates git nodejs
+        sudo dnf -y install sudo curl cmake clang git
 
     - name: Checkout repository
       uses: actions/checkout@v4
-
-    - name: DNF update
-      run: |
-        sudo dnf -y update
-        sudo dnf -y upgrade
-        sudo dnf -y install sudo curl cmake clang git
 
     - name: Build core libraries
       run: |
@@ -58,10 +53,6 @@ jobs:
 
           if [ -f /Developer/Makefiles/GNUstep.sh ]; then
             . /Developer/Makefiles/GNUstep.sh
-          elif [ -f /usr/share/GNUstep/Makefiles/GNUstep.sh ]; then
-            . /usr/share/GNUstep/Makefiles/GNUstep.sh
-          elif [ -f /usr/NextSpace/Library/Makefiles/GNUstep.sh ]; then
-            . /usr/NextSpace/Library/Makefiles/GNUstep.sh
           fi
 
           export PATH="/Developer/Tools:/usr/NextSpace/bin:/Library/bin:/usr/local/bin:/usr/bin:/bin:$PATH"

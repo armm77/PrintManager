@@ -641,18 +641,18 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         return _cachedPrinterInfo;
     }
 
-    /* ── Migrado a cupsGetDests2 — sin subprocesos ───────────────────
+    /* ── Migrated to cupsGetDests2 — no subprocesses ─────────────────
      *
-     *        + lpadmin -p name -q (subprocess 2, fallback shared)
-     *        + /etc/cups/printers.conf (lectura directa, fallback 2)
+     *        + lpadmin -p name -q (subprocess 2, shared fallback)
+     *        + /etc/cups/printers.conf (direct read, fallback 2)
      *
-     *        cero forks.  Devuelve description, location, device-uri
-     *        y printer-is-shared en una sola llamada.
+     *        zero forks.  Returns description, location, device-uri
+     *        and printer-is-shared in a single call.
      *
-     * ppdPath sigue derivándose del nombre de la impresora ya que
-     * cupsGetDests2 no expone la ruta física del PPD.  El helper
-     * la lee con root desde /etc/cups/ppd/ en Phase 2a.
-     * ─────────────────────────────────────────────────────────────── */
+     * ppdPath is still derived from the printer name since
+     * cupsGetDests2 does not expose the PPD's physical path.  The helper
+     * reads it as root from /etc/cups/ppd/ in Phase 2a.
+     * ────────────────────────────────────────────────────────────────── */
     if (![printerName length]) return [NSDictionary dictionary];
 
     NSError *err = nil;
@@ -855,22 +855,22 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     [self _startCreatePrinterDataLoad];
 }
 
-/* ── _startCreatePrinterDataLoad ─────────────────────────────────────
+/* ── _startCreatePrinterDataLoad ─────────────────────────
  *
- *   - Cargaba devices y models en serie en un hilo NSThread
- *   - models bloqueaba 3-15 s, la UI mostraba "Loading drivers..."
- *     sin ninguna actualización intermedia
- *   - Segundo botón "Refresh" relanzaba el hilo completo desde cero
+ *   - Loaded devices and models serially on an NSThread
+ *   - models blocked 3-15 s, the UI showed "Loading drivers..."
+ *     with no intermediate update
+ *   - A second "Refresh" button relaunched the whole thread from scratch
  *
- *   - Devices: dispatch_async → loadDevicesWithCompletion: (async, completion en main)
+ *   - Devices: dispatch_async → loadDevicesWithCompletion: (async, completion on main)
  *   - Models:  loadModelsProgressively:completion:
- *       · Si caché válida → popup completo INSTANTÁNEAMENTE (fromCache=YES)
- *       · Si no hay caché → popup se rellena por lotes de 25 a medida
- *         que llegan desde cupsd (usuario ve drivers aparecer progresivamente)
- *       · Caché TTL 300 s → segunda apertura = instantánea siempre
- *   - _inCreateMode guard: si el usuario cerró la ventana antes de que
- *     llegue el resultado, se descarta silenciosamente
- * ─────────────────────────────────────────────────────────────── */
+ *       · If cache valid → full popup INSTANTLY (fromCache=YES)
+ *       · If no cache → popup fills in batches of 25 as they
+ *         arrive from cupsd (user sees drivers appear progressively)
+ *       · Cache TTL 300 s → second open = always instant
+ *   - _inCreateMode guard: if the user closed the window before the
+ *     result arrives, it is silently discarded
+ * ────────────────────────────────────────────────────────────────── */
 
 - (void)_startCreatePrinterDataLoad
 {
@@ -906,8 +906,8 @@ static NSCharacterSet *sPrinterNameForbidden(void)
                                         error:nil];
 }
 
-/* _backgroundLoadCreatePrinterData y _applyCreatePrinterData: eliminados.
- * Su lógica vive ahora en _startCreatePrinterDataLoad arriba. */
+/* _backgroundLoadCreatePrinterData and _applyCreatePrinterData: removed.
+ * Their logic now lives in _startCreatePrinterDataLoad above. */
 
 - (void)setupCreatePrinterWindowControls
 {
@@ -1157,16 +1157,16 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     [self refreshCreatePrinterDeviceURI];
 }
 
-/* ── Opción A+B — Make popup + Search field ──────────────────────────
+/* ── Option A+B — Make popup + Search field ──────────────────
  *
- * Flujo:
- *   1. Carga completa → _allAvailableModels tiene todos los PPDs del caché
- *   2. _populateMakePopup extrae marcas únicas → createMakePopupButton
- *   3. _filterModelsForMake:search: filtra por marca + texto libre
- *   4. createModelPopupButton solo muestra los modelos filtrados (~20-40 items)
- * ─────────────────────────────────────────────────────────────── */
+ * Flow:
+ *   1. Full load → _allAvailableModels has all PPDs from the cache
+ *   2. _populateMakePopup extracts unique makes → createMakePopupButton
+ *   3. _filterModelsForMake:search: filters by make + free text
+ *   4. createModelPopupButton shows only the filtered models (~20-40 items)
+ * ────────────────────────────────────────────────────────────────── */
 
-/** Extrae la marca (ppd-make) de una entry — field[1] en formato tab-separado. */
+/** Extracts the make (ppd-make) from an entry — field[1] in tab-separated format. */
 - (NSString *)makeFromModelEntry:(NSString *)entry
 {
     if (![entry length]) return @"Generic";
@@ -1187,7 +1187,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         : display;
 }
 
-/** Llena createMakePopupButton con marcas únicas ordenadas, "All" primero. */
+/** Fills createMakePopupButton with unique sorted makes, "All" first. */
 - (void)_populateMakePopup
 {
     if (![createMakePopupButton respondsToSelector:@selector(removeAllItems)]) return;
@@ -1216,7 +1216,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     [createMakePopupButton selectItemAtIndex:(genericIdx >= 0 ? genericIdx : 0)];
 }
 
-/** Filtra _allAvailableModels por marca, llena createModelPopupButton.
+/** Filters _allAvailableModels by make, fills createModelPopupButton.
  *  Search field removed — filtering by make only. */
 - (void)_filterModelsForMake:(NSString *)make search:(NSString *)search
 {
@@ -1268,8 +1268,8 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         [createModelPopupButton setEnabled:YES];
     }
 
-    /* _availableModels refleja el subconjunto visible para que
-     * createModelPopupChanged: mapee índice → entry correctamente. */
+    /* _availableModels reflects the visible subset so that
+     * createModelPopupChanged: maps index → entry correctly. */
     [_availableModels removeAllObjects];
     [_availableModels addObjectsFromArray:filtered];
 }
@@ -1936,17 +1936,17 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     [self _startModifyDriverLoadForPrinter:name cachedInfo:printerInfo];
 }
 
-/* ── _startModifyDriverLoadForPrinter: ───────────────────────────────
+/* ── _startModifyDriverLoadForPrinter: ─────────────────────
  *
- *   Phase 2a: readPPD (helper, rápido)  → performSelectorOnMainThread
+ *   Phase 2a: readPPD (helper, fast)  → performSelectorOnMainThread
  *   Phase 2b: availableDriverModelsWithError (lpinfo -m, 3-15 s)
  *             → performSelectorOnMainThread
  *
- *   Phase 2a: dispatch_async → readPPD → dispatch_async(main) — igual que antes
- *   Phase 2b: loadModelsProgressively:completion: — caché + progresivo
- *             Si caché válida: completion inmediata con fromCache=YES
- *             Si no: modelos llegan en lotes mientras cupsd responde
- * ─────────────────────────────────────────────────────────────── */
+ *   Phase 2a: dispatch_async → readPPD → dispatch_async(main) — same as before
+ *   Phase 2b: loadModelsProgressively:completion: — cache + progressive
+ *             If cache valid: immediate completion with fromCache=YES
+ *             If not: models arrive in batches as cupsd responds
+ * ────────────────────────────────────────────────────────────────── */
 
 
 - (void)_startModifyDriverLoadForPrinter:(NSString *)printerName
