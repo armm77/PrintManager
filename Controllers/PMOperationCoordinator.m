@@ -136,22 +136,4 @@
 #endif
 }
 
-/* ── Spinning wait cursor ──────────────────────────────────────────── */
-
-- (void)beginSpinner
-{
-    NSAssert([NSThread isMainThread], @"beginSpinner must be called on main thread");
-    _spinnerCount++;
-    if (_spinnerCount == 1)
-        [NSCursor hide];
-}
-
-- (void)endSpinner
-{
-    NSAssert([NSThread isMainThread], @"endSpinner must be called on main thread");
-    if (_spinnerCount > 0) _spinnerCount--;
-    if (_spinnerCount == 0)
-        [NSCursor unhide];
-}
-
 @end

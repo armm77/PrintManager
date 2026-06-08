@@ -118,8 +118,13 @@
     if (!printersWindow || ![printersWindow isVisible]) return;
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        /* Fetch directly from the CUPS client (not via the manager), so the
+         * poll does NOT notify the manager delegate. The delegate callback
+         * reloads the table unconditionally — and would do so here on this
+         * background queue — which is exactly the per-tick flicker we want to
+         * remove. The conditional reload happens on the main thread below. */
         NSError *error    = nil;
-        NSArray *printers = [self->_printerManager availablePrintersWithError:&error];
+        NSArray *printers = [[PMCUPSClient sharedClient] getPrintersWithError:&error];
         NSArray *result   = printers ? printers : [NSArray array];
 
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -133,9 +138,14 @@
     /* Called on main thread — safe to touch UI. */
     if (![printersWindow isVisible]) return;
 
-    /* Update the data source only if the list actually changed
-       to avoid unnecessary reloadData calls. */
-    if ([printers isEqualToArray:_printers]) return;
+    /* Reload only if the visible content actually changed. The signature
+       covers every field shown in the table and details panel, so a state
+       change (idle→printing, paused, default, accepting, URI) is detected
+       even when the set of printer names is unchanged — which plain
+       -isEqualToArray: (PMPrinter compares by name only) would have missed. */
+    NSString *signature = [self listSignatureForPrinters:printers];
+    if ([signature isEqualToString:(_lastListSignature ? _lastListSignature : @"")])
+        return;
 
     NSInteger previousRow = printersTableView ? [printersTableView selectedRow] : -1;
     NSString *previousName = nil;
@@ -144,6 +154,12 @@
 
     [_printers removeAllObjects];
     [_printers addObjectsFromArray:printers];
+
+#if !__has_feature(objc_arc)
+    [signature retain];
+    [_lastListSignature release];
+#endif
+    _lastListSignature = signature;
 
     /* Reload only the NSTableView — nothing else. */
     if (printersTableView && [printersTableView isKindOfClass:[NSTableView class]]) {
@@ -166,6 +182,28 @@
             [printersTableView selectRowIndexes:[NSIndexSet indexSetWithIndex:0]
                              byExtendingSelection:NO];
     }
+}
+
+/* Fingerprint of everything shown in the table (Name/Type/Host) and the
+ * details panel (state, message, default, URI). The list arrives sorted by
+ * name from PMCUPSClient, so a stable set of printers yields a stable string. */
+- (NSString *)listSignatureForPrinters:(NSArray *)printers
+{
+    NSMutableString *sig =
+        [NSMutableString stringWithFormat:@"count=%lu\n",
+                                          (unsigned long)[printers count]];
+    for (PMPrinter *p in printers) {
+        [sig appendFormat:@"%@\n%@\n%@\n%@\n%@\n%d|%d|%d\n----\n",
+            [p name]         ? [p name]         : @"",
+            [p displayName]  ? [p displayName]  : @"",
+            [p state]        ? [p state]        : @"",
+            [p stateMessage] ? [p stateMessage] : @"",
+            [p deviceURI]    ? [p deviceURI]    : @"",
+            [p isDefaultPrinter] ? 1 : 0,
+            [p isPaused]         ? 1 : 0,
+            [p isAcceptingJobs]  ? 1 : 0];
+    }
+    return sig;
 }
 
 /* ── NSWindowDelegate ────────────────────────────────────────────── */
@@ -483,7 +521,7 @@
 
     /* Pre-fetch PPD model list in background if printers exist.
      * When the user opens the Create window, models will already be
-     * cached — the popup appears instantly instead of showing a spinner.
+     * cached — the popup appears instantly with no loading delay.
      * No-op when cache is still valid (TTL = PM_MODELS_CACHE_TTL_SECONDS). */
     if ([printers count] > 0)
         [[PMCUPSClient sharedClient] prefetchModelsIfNeeded];
@@ -642,6 +680,7 @@
 {
     [self stopRefreshTimer];
 #if !__has_feature(objc_arc)
+    [_lastListSignature release];
     [_printers release];
     [super dealloc];
 #endif

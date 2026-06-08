@@ -531,12 +531,10 @@
         return;
     }
     NSString *target = [self queueCommandTargetForJob:job];
-    [_operationCoordinator beginSpinner];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *error = nil;
         BOOL ok = [self->_queueManager holdJobWithID:target error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self->_operationCoordinator endSpinner];
             if (!ok) {
                 [self->_operationCoordinator
                     showOperationResultWithSuccessMessage:nil error:error
@@ -562,12 +560,10 @@
         return;
     }
     NSString *target = [self queueCommandTargetForJob:job];
-    [_operationCoordinator beginSpinner];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *error = nil;
         BOOL ok = [self->_queueManager resumeJobWithID:target error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self->_operationCoordinator endSpinner];
             if (!ok) {
                 [self->_operationCoordinator
                     showOperationResultWithSuccessMessage:nil error:error
@@ -587,18 +583,15 @@
     PMPrintJob *job = [self selectedQueueJob];
     if (!job) return;
     NSString *target = [self queueCommandTargetForJob:job];
-    [_operationCoordinator beginSpinner];
     NSError *error = nil;
     BOOL ok = [_queueManager deleteJobWithID:target error:&error];
     if (!ok) {
-        [_operationCoordinator endSpinner];
         [_operationCoordinator
             showOperationResultWithSuccessMessage:nil error:error
                                             title:NSLocalizedString(@"Delete Job",
                                                                     @"Delete job title")];
         return;
     }
-    [_operationCoordinator endSpinner];
     if ([target length] > 0) [_heldQueueJobTargets removeObject:target];
     [self refreshQueue:nil];
 }

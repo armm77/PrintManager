@@ -1412,7 +1412,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
     /* FIX: createPrinterWithName: moved to background — eliminates ~800ms UI block.
      * Window closes immediately; CUPS processes the request asynchronously. */
-    [_operationCoordinator beginSpinner];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *e = nil;
         BOOL ok = [m2c createPrinterWithName:bgName2c deviceURI:bgURI2c
@@ -1437,7 +1436,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
                             showMessage:msg
                                   title:NSLocalizedString(@"CUPS Operation",
                                                           @"CUPS operation title")];
-                        [ss->_operationCoordinator endSpinner];
                     }
                 });
                 return;
@@ -1449,8 +1447,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         if (!s || !s->_inCreateMode) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [pc2 refreshPrinters:nil];
-                PMPrinterFormController *ss = weakSelf2;
-                if (ss) [ss->_operationCoordinator endSpinner];
             });
             return;
         }
@@ -1484,8 +1480,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
                 PMPrinterFormController *ss = weakSelf2;
                 if (ss) [ss invalidatePrinterInfoCache];
                 [pc2 refreshPrinters:nil];
-                PMPrinterFormController *ss2 = weakSelf2;
-                if (ss2) [ss2->_operationCoordinator endSpinner];
             });
         });
     });
@@ -1930,8 +1924,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     [self updateModifyApplyButtonState];
 
     /* ── Phase 2: load PPD + driver models in background ──────────── */
-    /* Spinner: show while Phase2 (PPD read + driver catalog) loads in background */
-    [_operationCoordinator beginSpinner];
     /* Pass printerInfo to Phase2 — eliminates 4th cupsGetDests2 call */
     [self _startModifyDriverLoadForPrinter:name cachedInfo:printerInfo];
 }
@@ -2431,7 +2423,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     PMPrinterManager *mm = _printerManager;
     PMPrintersController *pcm = _printersController;
     PMPrinterFormController *__weak weakSelf = self;
-    [_operationCoordinator beginSpinner];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         PMPrinterFormController *s = weakSelf;
@@ -2450,7 +2441,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
                 if (ss) [ss->_operationCoordinator
                     showMessage:msg
                           title:NSLocalizedString(@"CUPS Operation", @"CUPS operation title")];
-                [ss->_operationCoordinator endSpinner];
             });
             return;
         }
@@ -2527,7 +2517,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
             if (!ss) return;
             [ss invalidatePrinterInfoCache];
             [pcm refreshPrinters:nil];
-            [ss->_operationCoordinator endSpinner];
         });
     });
     if (close) [modifyWindow orderOut:sender];
@@ -2867,8 +2856,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     }
     if ([modifyModelPopUpButton respondsToSelector:@selector(setEnabled:)])
         [modifyModelPopUpButton setEnabled:YES];
-    /* Spinner: Phase2 complete — all popups populated */
-    [_operationCoordinator endSpinner];
 }
 
 - (IBAction)modifyMakePopupChanged:(id)sender
@@ -2915,11 +2902,9 @@ static NSCharacterSet *sPrinterNameForbidden(void)
             NSLocalizedString(@"Delete Printer", @"Privilege operation delete printer")
                                                                  target:name
                                                                 command:@"lpadmin -x"]) return;
-    [_operationCoordinator beginSpinner]; /* Delete printer */
     NSError *error = nil;
     BOOL ok = [_printerManager deletePrinterWithName:name error:&error];
     if (!ok) {
-        [_operationCoordinator endSpinner];
         [_operationCoordinator showOperationResultWithSuccessMessage:nil
                                                                error:error
                                                                title:NSLocalizedString(
@@ -2927,7 +2912,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
                                                                    @"Delete printer title")];
         return;
     }
-    [_operationCoordinator endSpinner];
     if (modifyWindow) [modifyWindow orderOut:sender];
     [_printersController refreshPrinters:nil];
 }

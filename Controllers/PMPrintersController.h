@@ -45,6 +45,7 @@ NS_ASSUME_NONNULL_BEGIN
 
     NSMutableArray        *_printers;
     NSTimer               *_refreshTimer;
+    NSString              *_lastListSignature;
 }
 
 /** Cached printer list — updated on every refresh. */
@@ -65,6 +66,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /** Background fetch — called by timer only, never blocks the UI. */
 - (void)_applyBackgroundFetchResult:(NSArray *)printers;
+
+/** Content fingerprint used to detect whether the visible list changed. */
+- (NSString *)listSignatureForPrinters:(NSArray *)printers;
 
 /** Returns the currently selected PMPrinter, or nil. */
 - (PMPrinter *)selectedPrinter;

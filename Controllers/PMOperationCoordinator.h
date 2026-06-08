@@ -19,8 +19,7 @@ NS_ASSUME_NONNULL_BEGIN
  * PMOperationCoordinator
  *
  * Shared helper for the sub-controllers that execute CUPS write
- * operations: it audit-logs each operation and provides alert/spinner
- * helpers.
+ * operations: it audit-logs each operation and provides alert helpers.
  *
  * Privileged operations are carried out by the printmanagerd daemon,
  * which authenticates the caller (lpadmin via SO_PEERCRED) and validates
@@ -30,9 +29,6 @@ NS_ASSUME_NONNULL_BEGIN
  * entry.
  */
 @interface PMOperationCoordinator : NSObject
-{
-    NSInteger _spinnerCount;  /* reference count for nested beginSpinner/endSpinner */
-}
 
 /** Injected by PrintManagerController during init. */
 @property (nonatomic, retain) PMSecurityManager *securityManager;
@@ -60,13 +56,6 @@ NS_ASSUME_NONNULL_BEGIN
  *  window (read-only NSTextView). Use this instead of showMessage: when the
  *  content can exceed the height of an alert panel — e.g. the audit log. */
 - (void)showScrollableText:(NSString *)text title:(NSString *)title;
-
-/** Show the system spinning wait cursor. Calls are reference-counted —
- *  every beginSpinner must be paired with an endSpinner on the main thread. */
-- (void)beginSpinner;
-
-/** Hide the spinning wait cursor (decrements reference count). */
-- (void)endSpinner;
 
 NS_ASSUME_NONNULL_END
 @end
