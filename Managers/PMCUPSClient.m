@@ -87,19 +87,15 @@
 
 /* ── Printers ────────────────────────────────────────────────────── */
 
-/* Whether CUPS only knows of a printer because it has seen it on the network,
- * as it does on Linux with Avahi: nobody has created it, so it can neither be
- * modified nor deleted. On being used it gets a queue for a minute. */
-static BOOL PMIsOnlyDetected(cups_dest_t *dest)
+static NSString *PMStringOf(ipp_attribute_t *attr)
 {
-    const char *type      = cupsGetOption("printer-type",
-                                          dest->num_options, dest->options);
-    const char *temporary = cupsGetOption("printer-is-temporary",
-                                          dest->num_options, dest->options);
-    return (type && (strtoul(type, NULL, 10) & CUPS_PRINTER_DISCOVERED))
-        || (temporary && strcmp(temporary, "true") == 0);
+    const char *value = ippGetString(attr, 0, NULL);
+    return (value ? [NSString stringWithUTF8String:value] : nil) ?: @"";
 }
 
+/* The printers that somebody has created. It asks cupsd directly: on Linux
+ * cupsGetDests2() takes a second, as it also looks for those of the network,
+ * which can neither be modified nor deleted. */
 - (nullable NSArray<PMPrinter *> *)getPrintersWithError:(NSError **)error
 {
     http_t *http = [self newConnection];
@@ -109,99 +105,106 @@ static BOOL PMIsOnlyDetected(cups_dest_t *dest)
         return nil;
     }
 
-    cups_dest_t *dests    = NULL;
-    int          numDests = cupsGetDests2(http, &dests);
-    httpClose(http);
+    static const char * const requested[] = {
+        "printer-name", "printer-state", "printer-state-reasons",
+        "printer-is-accepting-jobs", "printer-is-shared", "printer-is-temporary",
+        "printer-type", "printer-info", "printer-location",
+        "printer-make-and-model", "device-uri"
+    };
+    ipp_t *request = ippNewRequest(IPP_OP_CUPS_GET_PRINTERS);
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_NAME,
+                 "requesting-user-name", NULL, cupsUser());
+    ippAddStrings(request, IPP_TAG_OPERATION, IPP_TAG_KEYWORD,
+                  "requested-attributes",
+                  (int)(sizeof(requested) / sizeof(requested[0])), NULL, requested);
+    ipp_t        *response = cupsDoRequest(http, request, "/");
+    ipp_status_t  status   = cupsLastError();
 
-    /* It also gives 0 if the connection is lost halfway. */
-    if (numDests < 0
-        || (numDests == 0 && cupsLastError() >= IPP_STATUS_ERROR_INTERNAL)) {
+    if (status == IPP_STATUS_ERROR_NOT_FOUND) {     /* there are none */
+        ippDelete(response);
+        httpClose(http);
+        return [NSArray array];
+    }
+    if (!response || status > IPP_STATUS_OK_EVENTS_COMPLETE) {
         if (error) *error = [self cupsLastError];
+        ippDelete(response);
+        httpClose(http);
         return nil;
     }
-    if (numDests == 0) return [NSArray array];
 
-    NSMutableArray *printers = [NSMutableArray arrayWithCapacity:(NSUInteger)numDests];
-
-    for (int i = 0; i < numDests; i++) {
-        cups_dest_t *d = &dests[i];
-        if (PMIsOnlyDetected(d)) continue;
-        PMPrinter *p   = [[PMPrinter alloc] initWithName:
-                          [NSString stringWithUTF8String:d->name]];
-
-        /* State */
-        const char *stateStr = cupsGetOption("printer-state",
-                                              d->num_options, d->options);
-        int state = stateStr ? atoi(stateStr) : IPP_PSTATE_IDLE;
-        if (state == IPP_PSTATE_STOPPED) {
-            [p setPaused:YES]; [p setState:@"disabled"];
-        } else if (state == IPP_PSTATE_PROCESSING) {
-            [p setPaused:NO];  [p setState:@"printing"];
-        } else {
-            [p setPaused:NO];  [p setState:@"idle"];
+    NSMutableArray *printers = [NSMutableArray array];
+    PMPrinter      *printer  = nil;
+    BOOL            created  = YES;
+    for (ipp_attribute_t *attr = ippFirstAttribute(response); ;
+         attr = ippNextAttribute(response)) {
+        /* An empty attribute goes between one printer and the next. */
+        const char *name = attr ? ippGetName(attr) : NULL;
+        if (!name || ippGetGroupTag(attr) != IPP_TAG_PRINTER) {
+            if (created && [[printer name] length] > 0) [printers addObject:printer];
+            printer = nil;
+            created = YES;
+            if (!attr) break;
+            continue;
+        }
+        if (!printer) {
+            printer = [[PMPrinter alloc] initWithName:@""];
+            [printer setAcceptingJobs:YES];
+            [printer setState:@"idle"];
         }
 
-        /* Accepting */
-        const char *accepting = cupsGetOption("printer-is-accepting-jobs",
-                                               d->num_options, d->options);
-        [p setAcceptingJobs:(!accepting || strcmp(accepting, "true") == 0)];
-
-        /* Default */
-        [p setDefaultPrinter:(d->is_default != 0)];
-
-        /* Shared */
-        const char *shared = cupsGetOption("printer-is-shared",
-                                            d->num_options, d->options);
-        [p setShared:(shared && strcmp(shared, "true") == 0)];
-
-        /* Device URI */
-        const char *uri = cupsGetOption("device-uri",
-                                         d->num_options, d->options);
-        if (uri) [p setDeviceURI:[NSString stringWithUTF8String:uri]];
-
-        /* Description / Location */
-        const char *desc = cupsGetOption("printer-info",
-                                          d->num_options, d->options);
-        if (desc) [p setPrinterDescription:[NSString stringWithUTF8String:desc]];
-
-        const char *loc = cupsGetOption("printer-location",
-                                         d->num_options, d->options);
-        if (loc) [p setLocation:[NSString stringWithUTF8String:loc]];
-
-        const char *model = cupsGetOption("printer-make-and-model",
-                                           d->num_options, d->options);
-        if (model) [p setMakeAndModel:[NSString stringWithUTF8String:model]];
-
-        /* Paper size — read media-default (set via IPP) or media option */
-        const char *media = cupsGetOption("media",
-                                           d->num_options, d->options);
-        if (!media) media = cupsGetOption("DefaultMedia",
-                                           d->num_options, d->options);
-        if (!media) media = cupsGetOption("media-default",
-                                           d->num_options, d->options);
-        if (media) [p setPaperSize:[NSString stringWithUTF8String:media]];
-
-        /* State reason */
-        const char *reason = cupsGetOption("printer-state-reasons",
-                                            d->num_options, d->options);
-        if (reason) [p setStateMessage:[NSString stringWithUTF8String:reason]];
-
-        [printers addObject:p];
+        if (strcmp(name, "printer-name") == 0)
+            [printer setName:PMStringOf(attr)];
+        else if (strcmp(name, "printer-state") == 0) {
+            int state = ippGetInteger(attr, 0);
+            [printer setPaused:(state == IPP_PSTATE_STOPPED)];
+            [printer setState:state == IPP_PSTATE_STOPPED    ? @"disabled"
+                            : state == IPP_PSTATE_PROCESSING ? @"printing" : @"idle"];
+        }
+        else if (strcmp(name, "printer-state-reasons") == 0) {
+            NSMutableArray *reasons = [NSMutableArray array];
+            for (int i = 0; i < ippGetCount(attr); i++) {
+                const char *reason = ippGetString(attr, i, NULL);
+                if (reason) [reasons addObject:@(reason)];
+            }
+            [printer setStateMessage:[reasons componentsJoinedByString:@","]];
+        }
+        else if (strcmp(name, "printer-is-accepting-jobs") == 0)
+            [printer setAcceptingJobs:ippGetBoolean(attr, 0) != 0];
+        else if (strcmp(name, "printer-is-shared") == 0)
+            [printer setShared:ippGetBoolean(attr, 0) != 0];
+        /* One of the network gets a queue for a minute on being used. */
+        else if (strcmp(name, "printer-is-temporary") == 0) {
+            if (ippGetBoolean(attr, 0)) created = NO;
+        }
+        else if (strcmp(name, "printer-type") == 0) {
+            if (ippGetInteger(attr, 0) & CUPS_PRINTER_DISCOVERED) created = NO;
+        }
+        else if (strcmp(name, "printer-info") == 0)
+            [printer setPrinterDescription:PMStringOf(attr)];
+        else if (strcmp(name, "printer-location") == 0)
+            [printer setLocation:PMStringOf(attr)];
+        else if (strcmp(name, "printer-make-and-model") == 0)
+            [printer setMakeAndModel:PMStringOf(attr)];
+        else if (strcmp(name, "device-uri") == 0)
+            [printer setDeviceURI:PMStringOf(attr)];
     }
+    ippDelete(response);
 
-    cupsFreeDests(numDests, dests);
+    /* The default one is that of the user, if there is one, or else CUPS's. */
+    cups_dest_t *dest = [printers count] > 0 ? cupsGetNamedDest(http, NULL, NULL) : NULL;
+    NSString    *defaultName = dest ? @(dest->name) : nil;
+    if (dest) cupsFreeDests(1, dest);
+    httpClose(http);
 
+    for (PMPrinter *one in printers) {
+        [one setDefaultPrinter:[[one name] isEqualToString:defaultName]];
+        NSString *media = [[self savedOptionsForPrinter:[one name]] objectForKey:@"media"];
+        if (media) [one setPaperSize:media];
+    }
     [printers sortUsingComparator:^NSComparisonResult(PMPrinter *a, PMPrinter *b) {
         return [[a name] localizedCaseInsensitiveCompare:[b name]];
     }];
-
     return printers;
-}
-
-static NSString *PMStringOf(ipp_attribute_t *attr)
-{
-    const char *value = ippGetString(attr, 0, NULL);
-    return (value ? [NSString stringWithUTF8String:value] : nil) ?: @"";
 }
 
 /* The jobs not done yet; those of all the printers if there is no name.
@@ -564,12 +567,12 @@ static NSString *PMStringOf(ipp_attribute_t *attr)
 - (nullable NSString *)getDefaultPaperSizeForPrinter:(NSString *)name
                                                error:(NSError **)error
 {
-    /* ── Strategy 0: /etc/cups/lpoptions ─────────────────────────────────────
+    /* ── /etc/cups/lpoptions ─────────────────────────────────────
      * printmanagerd writes media= to /etc/cups/lpoptions atomically and sets
      * permissions 0644 (fchmod before rename) so the app process, which
      * runs as a normal user, can read the file.
-     * This file is the authoritative source: cupsGetDests2 (Strategy 1)
-     * reads from cupsd in-memory state which may lag several seconds.
+     * This file is the authoritative source: the state of cupsd may lag
+     * several seconds.
      * Format: "Dest printerName media=A4 ...other-options..." */
     {
         NSDictionary *saved = [self savedOptionsForPrinter:name];
@@ -595,37 +598,10 @@ static NSString *PMStringOf(ipp_attribute_t *attr)
         }
     }
 
-    /* ── Strategy 1: cupsGetDests2 d->options ─────────────────────────
-     * cupsSaveDestOptions() writes
-     * the media option directly to /etc/cups/printers.conf. cupsGetDests2
-     * reads this back and exposes it in d->options["media"].
-     * This is the authoritative source for paper size. */
-    int num_dests = 0;
-    cups_dest_t *dests = NULL;
-    http_t *http = [self newConnection];
-    if (http) {
-        num_dests = cupsGetDests2(http, &dests);
-        cups_dest_t *dest = cupsGetDest([name UTF8String], NULL, num_dests, dests);
-        if (dest) {
-            /* Check "media" option first, then "DefaultMedia" */
-            const char *media = cupsGetOption("media",
-                                              dest->num_options, dest->options);
-            if (!media)
-                media = cupsGetOption("DefaultMedia",
-                                      dest->num_options, dest->options);
-            if (media && strlen(media) > 0) {
-                NSString *result = [NSString stringWithUTF8String:media];
-                cupsFreeDests(num_dests, dests);
-                httpClose(http);
-                return [self _ppdKeywordForPWGKeyword:result];
-            }
-        }
-        cupsFreeDests(num_dests, dests);
-    }
-
-    /* ── Strategy 2: IPP GET_PRINTER_ATTRIBUTES ───────────────────────
+    /* ── IPP GET_PRINTER_ATTRIBUTES ───────────────────────
      * Fallback for printers where media is stored as an IPP attribute
      * rather than a printers.conf option. */
+    http_t *http = [self newConnection];
     if (!http) {
         if (error) *error = [self errorWithCode:HTTP_STATUS_SERVICE_UNAVAILABLE
                                     description:@"Cannot connect to CUPS daemon."];

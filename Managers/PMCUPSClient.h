@@ -48,7 +48,7 @@ typedef struct _http_s http_t;
 
 /**
  * Returns the full list of configured printers as PMPrinter objects.
- * Uses cupsGetDests2() — one IPC round-trip to cupsd, no subprocess.
+ * Only those that somebody has created, and not those that CUPS detects.
  * Sets *error on failure (CUPS unreachable, etc.).
  */
 - (nullable NSArray<PMPrinter *> *)getPrintersWithError:(NSError **)error;

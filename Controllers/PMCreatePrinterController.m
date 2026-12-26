@@ -427,6 +427,13 @@
     NSString *model       = [[self driverOfModelPopup:createModelPopupButton] entry] ?: @"";
     NSString *modelKey    = [[self driverOfModelPopup:createModelPopupButton] key] ?: @"";
     NSString *chosenPaper = [[createPaperPopupButton selectedItem] representedObject];
+    /* Those of the model, if they have already arrived. */
+    NSArray  *papers      = [[[createPaperPopupButton itemArray] valueForKey:@"representedObject"]
+        filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:
+            ^BOOL(id keyword, NSDictionary *bindings) {
+                (void)bindings;
+                return [keyword isKindOfClass:[NSString class]];
+            }]];
     BOOL      enabled     = [createEnabledCheckBox       state] == NSOnState;
     BOOL      accepting   = [createAcceptingJobsCheckBox state] == NSOnState;
     BOOL      shared      = [createSharedCheckBox        state] == NSOnState;
@@ -463,8 +470,10 @@
             NSString *paper = chosenPaper;
             if (!paper) {
                 paper = [client getPaperSizeOfDeviceURI:uri];
-                if (![[[client getPaperSizesForDriverKey:modelKey] valueForKey:@"keyword"]
-                        containsObject:paper ?: @""]) paper = nil;
+                /* Asking CUPS for them takes seconds with some drivers. */
+                NSArray *known = [papers count] > 0 || !paper ? papers
+                    : [[client getPaperSizesForDriverKey:modelKey] valueForKey:@"keyword"];
+                if (![known containsObject:paper ?: @""]) paper = nil;
             }
             if (paper)
                 [self addFailureOfStep:^BOOL(NSError **error) {
