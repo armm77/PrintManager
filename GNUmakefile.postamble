@@ -2,3 +2,11 @@
 # Usage:
 #   make
 #   make install GNUSTEP_INSTALLATION_DIR=/Applications
+
+# The service is built and cleaned with the application. It is not installed
+# with it: Packaging/scripts/printmanager-install-daemon.sh does that.
+after-all::
+	$(ECHO_NOTHING)$(MAKE) -C Helpers/printmanagerd all$(END_ECHO)
+
+after-clean::
+	$(ECHO_NOTHING)$(MAKE) -C Helpers/printmanagerd clean$(END_ECHO)

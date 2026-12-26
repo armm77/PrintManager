@@ -44,8 +44,14 @@ printf '\n=== PrintManager daemon installation ===\n'
 
 step "Locating files"
 DAEMON_SOURCE="${DAEMON_SOURCE:-$PROJECT_DIR/Helpers/printmanagerd/obj/printmanagerd}"
-[ -x "$DAEMON_SOURCE" ] || fail "$DAEMON_SOURCE not found. Build it first: $MAKE -C Helpers/printmanagerd"
+[ -x "$DAEMON_SOURCE" ] || fail "$DAEMON_SOURCE not found. Build it first: $MAKE"
 ok "daemon binary: $DAEMON_SOURCE"
+if [ -n "$(find "$PROJECT_DIR/Helpers/printmanagerd" -maxdepth 1 -name '*.[mh]' \
+           -newer "$DAEMON_SOURCE" 2>/dev/null)" ]; then
+    warn "it is older than its source code. To install the current one, stop"
+    warn "with Ctrl-C, run $MAKE and start again"
+    sleep 5
+fi
 [ -f "$SERVICE_SOURCE" ] || fail "$SERVICE_SOURCE not found"
 ok "service file: $SERVICE_SOURCE"
 
