@@ -71,6 +71,9 @@
                   title:NSLocalizedString(@"Printers", @"Printers window title")];
         return;
     }
+    /* In the middle when it opens; if it is already open, where the user has it. */
+    if (![printersWindow isVisible] && ![printersWindow isMiniaturized])
+        [printersWindow center];
     [printersWindow makeKeyAndOrderFront:sender];
     [self refreshPrinters:nil];
     [self startRefreshTimer];
