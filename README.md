@@ -17,6 +17,16 @@ FreeBSD.
 It has two parts: the application, which any user runs, and `printmanagerd`, a
 small service that runs as root and makes the changes in CUPS.
 
+## Screenshots
+
+![The list of printers](Screenshots/Printers.png)
+
+![The print queue of a printer](Screenshots/Queue.png)
+
+![Creating a printer](Screenshots/Create.png)
+
+![Modifying a printer](Screenshots/Modify.png)
+
 ## Requirements
 
 - GNUstep with ARC (clang and libobjc2), as NEXTSPACE has, and libdispatch.
@@ -154,6 +164,7 @@ Models/
 Helpers/printmanagerd/        The service
 Packaging/scripts/            Its installation, check and tests
 Resources/                    Windows (.gorm), images and test page
+Screenshots/                  Images of this file
 ```
 
 - CUPS is always used through libcups: no commands such as `lpstat` are run.
