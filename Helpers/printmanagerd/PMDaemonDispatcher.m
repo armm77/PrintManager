@@ -573,6 +573,23 @@ static NSString *PDPPDWithDefaults(NSString *ppd, NSDictionary *choices,
     return [lines componentsJoinedByString:@"\n"];
 }
 
+/* A file that is deleted on being closed. In the directory of the socket, and
+ * not with tmpfile(): systemd gives the service a read-only /tmp. */
+static FILE *PDTemporaryFile(void)
+{
+    char path[] = PM_RUNDIR "/ppd-XXXXXX";
+    int  fd     = mkstemp(path);
+    if (fd < 0) return NULL;
+    unlink(path);
+    FILE *file = fdopen(fd, "w+");
+    if (!file) {
+        int e = errno;
+        close(fd);
+        errno = e;
+    }
+    return file;
+}
+
 /* Make `options` (PPD keyword → choice) the defaults of a printer. Returns nil
  * if all went well, or the error response.
  *
@@ -640,7 +657,7 @@ static NSDictionary *PDSetDefaults(http_t *http, NSString *printer,
     }
 
     NSData *data = [changed dataUsingEncoding:enc];
-    FILE   *tmp  = tmpfile();                   /* it has no name to attack */
+    FILE   *tmp  = PDTemporaryFile();
     if (!data || !tmp
         || fwrite([data bytes], 1, [data length], tmp) != [data length]
         || fflush(tmp) != 0) {
