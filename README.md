@@ -47,7 +47,8 @@ sudo systemctl enable --now cups avahi-daemon
 Debian:
 
 ```sh
-sudo apt install cups libcups2-dev cups-filters avahi-daemon libnss-mdns
+sudo apt install cups libcups2-dev cups-filters cups-filters-core-drivers \
+    avahi-daemon libnss-mdns
 sudo systemctl enable --now cups avahi-daemon
 ```
 
@@ -66,6 +67,13 @@ This builds the application and the service. On FreeBSD use `gmake` instead of
 
 ```sh
 make
+```
+
+If `make` says that `pl2link` or another tool of GNUstep is not found, the
+terminal lacks the environment of NEXTSPACE. Load it and build again:
+
+```sh
+. /etc/profile.d/nextspace.sh
 ```
 
 After updating the sources, build again and reinstall the service.

@@ -27,6 +27,14 @@ ifeq ($(strip $(GNUSTEP_MAKEFILES)),)
 $(error GNUSTEP_MAKEFILES is not set. Source your GNUstep/NEXTSPACE environment first.)
 endif
 
+# sudo does not keep the PATH of NEXTSPACE, which a terminal may also lack, and
+# gnustep-make needs its tools, such as pl2link.
+ifeq ($(shell command -v pl2link 2>/dev/null),)
+empty :=
+export PATH := $(PATH):$(subst $(empty) $(empty),:,$(wildcard \
+  /usr/NextSpace/bin /usr/local/NextSpace/bin /Library/bin))
+endif
+
 include $(GNUSTEP_MAKEFILES)/common.make
 
 .DEFAULT_GOAL := all

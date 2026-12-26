@@ -24,6 +24,14 @@ ifeq ($(strip $(GNUSTEP_MAKEFILES)),)
 $(error GNUSTEP_MAKEFILES is not set and common.make was not found. Source your GNUstep/NEXTSPACE environment first or run: sudo -E make install-helper)
 endif
 
+# Nor does sudo keep the PATH of NEXTSPACE, which a terminal may also lack, and
+# gnustep-make needs its tools, such as pl2link.
+ifeq ($(shell command -v pl2link 2>/dev/null),)
+empty :=
+export PATH := $(PATH):$(subst $(empty) $(empty),:,$(wildcard \
+  /usr/NextSpace/bin /usr/local/NextSpace/bin /Library/bin))
+endif
+
 include $(GNUSTEP_MAKEFILES)/common.make
 
 # ── App metadata ───────────────────────────────────────────────────────────────
