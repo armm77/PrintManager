@@ -22,6 +22,7 @@
 - (void)resetForm;
 - (void)fillModels;
 - (NSString *)deviceURI;
+- (NSString *)printerName;
 - (nullable NSString *)problem;
 @end
 
@@ -123,11 +124,23 @@
     [self updateURI];
 }
 
+/* ── Name ────────────────────────────────────────────────────────── */
+
+/* CUPS takes no spaces in a name: "HP Laser" becomes "HP_Laser". */
+- (NSString *)printerName
+{
+    NSArray *words = [[self textOfField:createNameTextField]
+        componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    words = [words filteredArrayUsingPredicate:
+                [NSPredicate predicateWithFormat:@"length > 0"]];
+    return [words componentsJoinedByString:@"_"];
+}
+
 /* ── Checks ──────────────────────────────────────────────────────── */
 
 - (NSString *)problem
 {
-    NSString *name    = [self textOfField:createNameTextField];
+    NSString *name    = [self printerName];
     NSString *uri     = [self deviceURI];
     NSString *problem = [self problemWithName:name URI:uri];
     if (problem) return problem;
@@ -200,10 +213,13 @@
 
     NSString *operation   = NSLocalizedString(@"Create Printer",
                                               @"Privilege operation create printer");
-    NSString *name        = [self textOfField:createNameTextField];
+    NSString *name        = [self printerName];
     NSString *uri         = [self deviceURI];
     NSString *location    = [self textOfField:createLocationTextField];
     NSString *description = [self textOfField:createDescriptionTextField];
+    /* The name as it was typed is not lost. */
+    if ([description length] == 0 && ![name isEqualToString:[self textOfField:createNameTextField]])
+        description = [self textOfField:createNameTextField];
     NSString *model       = [[self driverOfModelPopup:createModelPopupButton] entry] ?: @"";
     BOOL      enabled     = [createEnabledCheckBox       state] == NSOnState;
     BOOL      accepting   = [createAcceptingJobsCheckBox state] == NSOnState;
