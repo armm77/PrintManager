@@ -34,8 +34,24 @@ small service that runs as root and makes the changes in CUPS.
 - CUPS 2 and its development files.
 - `cups-filters`, to print text, images or PDF. The test page needs it only if
   the printer does not take PostScript.
+- On Linux, `avahi-daemon`, to find the printers that announce themselves with
+  Bonjour. Those that answer over SNMP are found without it.
 
-On FreeBSD:
+Fedora:
+
+```sh
+sudo dnf install cups cups-devel cups-filters cups-filters-driverless avahi nss-mdns
+sudo systemctl enable --now cups avahi-daemon
+```
+
+Debian:
+
+```sh
+sudo apt install cups libcups2-dev cups-filters avahi-daemon libnss-mdns
+sudo systemctl enable --now cups avahi-daemon
+```
+
+FreeBSD:
 
 ```sh
 sudo pkg install cups cups-filters
@@ -100,9 +116,15 @@ sudo Packaging/scripts/printmanager-rollback-daemon.sh --remove
 - **Name** — CUPS does not take spaces in it: "HP Laser" becomes `HP_Laser`, and
   the name as typed is kept as the description if that is empty.
 - **Model** — for a PostScript printer, "Generic PostScript Printer" is enough.
-- **Paper Size** — "Automatic" asks the printer, over IPP. With other protocols,
-  or if the printer does not answer, it is that of the driver, almost always
-  Letter: choose it by hand.
+- **Found** — choosing a printer fills in the rest. One that announces itself in
+  several ways is there more than once: any of them will do.
+- **Paper Size** — "Automatic" asks the printer, over IPP, also if it is used with
+  JetDirect or LPD. If it does not answer, as with those of USB, the size is that
+  of the driver, almost always Letter: choose it by hand.
+- On Linux, CUPS makes a "driverless" driver by asking the printer, so creating
+  one with it takes some 4 seconds.
+- The list only has the printers that somebody has created. Those that Linux
+  detects by itself, which `lpstat -e` shows, are in *Found*.
 
 ## Security
 
