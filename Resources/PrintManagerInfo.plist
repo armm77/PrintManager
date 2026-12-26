@@ -6,7 +6,7 @@
 	Authors = (
 		"Andres Morales",
 	);
-	Copyright = "Copyright (C) 2026";
+	Copyright = "Copyright (C) 2020-2026 Andres Morales";
 	CopyrightDescription = GPL;
 	FullVersionID = "0.0.1";
 	NSExecutable = PrintManager;
