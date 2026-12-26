@@ -394,7 +394,7 @@ static NSString *PMStringOf(ipp_attribute_t *attr)
         http_t *http2 = [self newConnection];
         if (http2) {
             ipp_t *req = ippNewRequest(IPP_OP_CUPS_GET_PPD);
-            ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI,
+            ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME,
                          "ppd-name", NULL, [driverKey UTF8String]);
             ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME,
                          "requesting-user-name", NULL, cupsUser());
@@ -402,9 +402,9 @@ static NSString *PMStringOf(ipp_attribute_t *attr)
             char tmpFile[] = "/tmp/pm_ppd_XXXXXX";
             int fd = mkstemp(tmpFile);
             if (fd >= 0) {
-                /* cupsDoIORequest takes ownership of req and closes fd
-                 * internally — do NOT call close(fd) after this. */
+                /* cupsDoIORequest takes ownership of req, but not of fd. */
                 ipp_t *resp = cupsDoIORequest(http2, req, "/", -1, fd);
+                close(fd);
                 NSArray *sizes = nil;
                 if (resp) {
                     ipp_status_t st = ippGetStatusCode(resp);
@@ -470,6 +470,38 @@ static NSString *PMStringOf(ipp_attribute_t *attr)
         }
     }
     return vals;
+}
+
+- (nullable NSString *)getPaperSizeOfDeviceURI:(NSString *)deviceURI
+{
+    char scheme[32], user[256], host[256], resource[1024], uri[1024];
+    int  port = 0;
+    if (httpSeparateURI(HTTP_URI_CODING_ALL, [deviceURI UTF8String],
+                        scheme, sizeof(scheme), user, sizeof(user),
+                        host, sizeof(host), &port, resource, sizeof(resource)) < HTTP_URI_STATUS_OK
+        || (strcmp(scheme, "ipp") != 0 && strcmp(scheme, "ipps") != 0)) return nil;
+
+    http_t *http = httpConnect2(host, port, NULL, AF_UNSPEC,
+                                strcmp(scheme, "ipps") == 0 ? HTTP_ENCRYPTION_ALWAYS
+                                                            : HTTP_ENCRYPTION_IF_REQUESTED,
+                                1, 5000, NULL);
+    if (!http) return nil;
+    httpSetTimeout(http, 5.0, NULL, NULL);
+
+    /* Without the user and the password that the address may have. */
+    httpAssembleURI(HTTP_URI_CODING_ALL, uri, sizeof(uri), scheme, NULL, host, port, resource);
+    ipp_t *request = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri);
+    /* Some printers, such as the HP LaserJet M1536dnf, give this one only along
+     * with the rest. */
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_KEYWORD,
+                 "requested-attributes", NULL, "all");
+    ipp_t *response = cupsDoRequest(http, request, resource);
+    ipp_attribute_t *attr = ippFindAttribute(response, "media-default", IPP_TAG_ZERO);
+    NSString *paper = attr ? [self _ppdKeywordForPWGKeyword:PMStringOf(attr)] : nil;
+    ippDelete(response);
+    httpClose(http);
+    return [paper length] > 0 ? paper : nil;
 }
 
 - (nullable NSString *)getDefaultPaperSizeForPrinter:(NSString *)name

@@ -71,6 +71,11 @@ typedef struct _http_s http_t;
 
 /* ── Paper sizes and options ─────────────────────────────────────── */
 
+/** The paper size that a printer of the network says it uses, as a PPD keyword;
+ *  nil if it does not answer or its address is not of IPP. It asks the printer
+ *  itself, and may take some seconds. */
+- (nullable NSString *)getPaperSizeOfDeviceURI:(NSString *)deviceURI;
+
 /** The paper size a printer uses, as a PPD keyword. */
 - (nullable NSString *)getDefaultPaperSizeForPrinter:(NSString *)name
                                                error:(NSError **)error;

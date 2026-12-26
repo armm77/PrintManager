@@ -31,12 +31,14 @@ NS_ASSUME_NONNULL_BEGIN
     IBOutlet NSTextField   *createDeviceURITextField;
     IBOutlet NSPopUpButton *createMakePopupButton;
     IBOutlet NSPopUpButton *createModelPopupButton;
+    IBOutlet NSPopUpButton *createPaperPopupButton;
     IBOutlet NSButton      *createEnabledCheckBox;
     IBOutlet NSButton      *createAcceptingJobsCheckBox;
     IBOutlet NSButton      *createSharedCheckBox;
     IBOutlet NSButton      *createDefaultCheckBox;
 
     NSArray<PMDriver *>    *_drivers;
+    NSString               *_paper;    /* kept when the model changes */
 }
 
 /** Opens the window, empty. */
@@ -44,7 +46,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (IBAction)protocolPopupChanged:(nullable id)sender;
 - (IBAction)makePopupChanged:(nullable id)sender;
-/** The model is read on accepting; the action is there for the .gorm. */
+/** The papers are those of the model. */
 - (IBAction)createModelPopupChanged:(nullable id)sender;
 - (IBAction)okCreatePrinter:(nullable id)sender;
 - (IBAction)cancelCreatePrinter:(nullable id)sender;

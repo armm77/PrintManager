@@ -97,7 +97,8 @@
 	    createEnabledCheckBox,
 	    createAcceptingJobsCheckBox,
 	    createSharedCheckBox,
-	    createDefaultCheckBox
+	    createDefaultCheckBox,
+	    createPaperPopupButton
 	);
 	Super = NSObject;
     };

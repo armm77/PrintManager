@@ -15,12 +15,15 @@
 #import "../Managers/PMCUPSClient.h"
 #import "../Managers/PMModelCatalog.h"
 #import "../Managers/PMPrinterManager.h"
+#import "../Models/PMPaperSize.h"
 #import "../Models/PMPrinter.h"
 
 @interface PMCreatePrinterController ()
 - (BOOL)loadWindowIfNeeded;
 - (void)resetForm;
 - (void)fillModels;
+- (void)fillPapers;
+- (void)showPapers:(NSArray<PMPaperSize *> *)sizes;
 - (NSString *)deviceURI;
 - (NSString *)printerName;
 - (nullable NSString *)problem;
@@ -76,6 +79,8 @@
     [self protocolPopupChanged:nil];
 
     _drivers = [PMModelCatalog drivers];
+    [createPaperPopupButton removeAllItems];
+    _paper = nil;
     [self fillMakePopup:createMakePopupButton drivers:_drivers];
     if ([createMakePopupButton indexOfItemWithTitle:@"Generic"] >= 0)
         [createMakePopupButton selectItemWithTitle:@"Generic"];
@@ -93,6 +98,42 @@
             [createModelPopupButton selectItem:item];
             break;
         }
+    [self fillPapers];
+}
+
+/* ── Paper ───────────────────────────────────────────────────────── */
+
+/* CUPS takes a while to give the papers of a model. */
+- (void)fillPapers
+{
+    NSString *model = [[self driverOfModelPopup:createModelPopupButton] key];
+    if ([createPaperPopupButton numberOfItems] > 1)
+        _paper = [[createPaperPopupButton selectedItem] representedObject];
+    [self showPapers:@[]];
+    if ([model length] == 0) return;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        NSArray *sizes = [[PMCUPSClient sharedClient] getPaperSizesForDriverKey:model];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            /* Another model may have been chosen meanwhile. */
+            if ([[[self driverOfModelPopup:self->createModelPopupButton] key]
+                    isEqualToString:model])
+                [self showPapers:sizes];
+        });
+    });
+}
+
+/* "Automatic", which has no keyword, and the papers. */
+- (void)showPapers:(NSArray<PMPaperSize *> *)sizes
+{
+    [createPaperPopupButton removeAllItems];
+    [createPaperPopupButton addItemWithTitle:
+        NSLocalizedString(@"Automatic", @"Paper: the one that the printer says")];
+    for (PMPaperSize *size in sizes) {
+        [createPaperPopupButton addItemWithTitle:size.displayName];
+        [[createPaperPopupButton lastItem] setRepresentedObject:size.keyword];
+        if ([size.keyword isEqualToString:_paper])
+            [createPaperPopupButton selectItem:[createPaperPopupButton lastItem]];
+    }
 }
 
 /* ── Address ─────────────────────────────────────────────────────── */
@@ -196,6 +237,7 @@
 
 - (IBAction)createModelPopupChanged:(id)sender
 {
+    [self fillPapers];
 }
 
 - (IBAction)cancelCreatePrinter:(id)sender
@@ -221,6 +263,8 @@
     if ([description length] == 0 && ![name isEqualToString:[self textOfField:createNameTextField]])
         description = [self textOfField:createNameTextField];
     NSString *model       = [[self driverOfModelPopup:createModelPopupButton] entry] ?: @"";
+    NSString *modelKey    = [[self driverOfModelPopup:createModelPopupButton] key] ?: @"";
+    NSString *chosenPaper = [[createPaperPopupButton selectedItem] representedObject];
     BOOL      enabled     = [createEnabledCheckBox       state] == NSOnState;
     BOOL      accepting   = [createAcceptingJobsCheckBox state] == NSOnState;
     BOOL      shared      = [createSharedCheckBox        state] == NSOnState;
@@ -251,6 +295,19 @@
             /* Always: CUPS creates them paused and rejecting jobs. */
             [self setPrinter:name enabled:enabled accepting:accepting shared:shared
                     failures:failures];
+            /* Without one, the paper would be that of the driver, almost always
+             * Letter, whatever the printer has. */
+            PMCUPSClient *client = [PMCUPSClient sharedClient];
+            NSString *paper = chosenPaper;
+            if (!paper) {
+                paper = [client getPaperSizeOfDeviceURI:uri];
+                if (![[[client getPaperSizesForDriverKey:modelKey] valueForKey:@"keyword"]
+                        containsObject:paper ?: @""]) paper = nil;
+            }
+            if (paper)
+                [self addFailureOfStep:^BOOL(NSError **error) {
+                    return [manager setPrinterWithName:name paperSize:paper error:error];
+                } toFailures:failures];
             if (isDefault)
                 [self addFailureOfStep:^BOOL(NSError **error) {
                     return [manager setDefaultPrinterWithName:name error:error];

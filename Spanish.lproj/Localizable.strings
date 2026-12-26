@@ -67,6 +67,7 @@
 "Host:" = "Equipo:";
 "Date:" = "Fecha:";
 "The test page could not be created." = "No se ha podido crear la página de prueba.";
+"Automatic" = "Automático";
 "Printers" = "Impresoras";
 "Printing" = "Imprimiendo";
 "Printing is paused" = "Impresión en pausa";
