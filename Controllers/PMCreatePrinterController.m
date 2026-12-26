@@ -22,6 +22,15 @@
 @interface PMCreatePrinterController ()
 - (BOOL)loadWindowIfNeeded;
 - (void)resetForm;
+- (void)findPrinters;
+- (void)showFoundPrinters:(nullable NSArray<PMFoundPrinter *> *)printers
+                    error:(nullable NSError *)error;
+- (NSString *)titleOfPrinter:(PMFoundPrinter *)printer;
+- (void)useAddress:(NSString *)uri;
+- (void)propose:(NSString *)text insteadOf:(nullable NSString *)old
+        inField:(NSTextField *)field;
+- (void)useDriver:(PMDriver *)driver;
+- (void)useGenericDriver;
 - (void)fillModels;
 - (void)fillPapers;
 - (void)showPapers:(NSArray<PMPaperSize *> *)sizes;
@@ -83,9 +92,161 @@
     [createPaperPopupButton removeAllItems];
     _paper = nil;
     [self fillMakePopup:createMakePopupButton drivers:_drivers];
+    [self useGenericDriver];
+
+    _found = nil;
+    [self findPrinters];
+}
+
+/* ── Printers found ──────────────────────────────────────────────── */
+
+/* The printers take some seconds to answer; the rest of the window may be
+ * used meanwhile. */
+- (void)findPrinters
+{
+    [createFoundPopupButton removeAllItems];
+    [createFoundPopupButton addItemWithTitle:
+        NSLocalizedString(@"Searching...", @"Found printers: search under way")];
+    [createFoundPopupButton setEnabled:NO];
+    [createFoundPopupButton setToolTip:nil];
+    if (_searching) return;
+    _searching = YES;
+
+    PMPrinterManager *manager = self.printerManager;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSError *error    = nil;
+        NSArray *printers = [manager findPrintersWithError:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_searching = NO;
+            [self showFoundPrinters:printers error:error];
+        });
+    });
+}
+
+- (void)showFoundPrinters:(NSArray<PMFoundPrinter *> *)printers error:(NSError *)error
+{
+    NSString *title =
+        !printers             ? NSLocalizedString(@"Search not available",
+                                                  @"Found printers: error")
+      : [printers count] == 0 ? NSLocalizedString(@"No printers found",
+                                                  @"Found printers: none")
+                              : NSLocalizedString(@"Choose a printer",
+                                                  @"Found printers: nothing chosen");
+    [createFoundPopupButton removeAllItems];
+    [createFoundPopupButton addItemWithTitle:title];
+    [createFoundPopupButton setToolTip:[error localizedDescription]];
+    for (PMFoundPrinter *printer in printers) {
+        /* A popup keeps only one item with each title: the same printer may be
+         * found by two protocols. */
+        NSString *text = [self titleOfPrinter:printer];
+        if ([createFoundPopupButton indexOfItemWithTitle:text] >= 0)
+            text = [text stringByAppendingFormat:@" (%@)",
+                [[printer.URI componentsSeparatedByString:@":"] objectAtIndex:0]];
+        [createFoundPopupButton addItemWithTitle:text];
+        [[createFoundPopupButton lastItem] setRepresentedObject:printer];
+    }
+    [createFoundPopupButton addItemWithTitle:
+        NSLocalizedString(@"Search Again", @"Found printers: last item")];
+    [createFoundPopupButton selectItemAtIndex:0];
+    [createFoundPopupButton setEnabled:YES];
+}
+
+/* "HP LaserJet M1536... - 192.168.1.20": a popup draws a long title under its
+ * arrow, so the model is cut to what fits. */
+- (NSString *)titleOfPrinter:(PMFoundPrinter *)printer
+{
+    NSDictionary *font = @{ NSFontAttributeName: [createFoundPopupButton font]
+                                ?: [NSFont systemFontOfSize:0] };
+    CGFloat   room  = NSWidth([createFoundPopupButton frame]) - 30;
+    NSString *model = printer.model;
+    NSString *title = [NSString stringWithFormat:@"%@ - %@", model, printer.place];
+    for (NSUInteger left = [model length]; left > 8
+         && [title sizeWithAttributes:font].width > room; left--)
+        title = [NSString stringWithFormat:@"%@... - %@",
+                    [model substringToIndex:left - 1], printer.place];
+    return title;
+}
+
+- (IBAction)foundPopupChanged:(id)sender
+{
+    PMFoundPrinter *printer = [[createFoundPopupButton selectedItem] representedObject];
+    if (!printer) {
+        if ([createFoundPopupButton indexOfSelectedItem] > 0) [self findPrinters];
+        return;
+    }
+    [self useAddress:printer.URI];
+    [self propose:printer.proposedName insteadOf:_found.proposedName
+          inField:createNameTextField];
+    [self propose:printer.model    insteadOf:_found.model    inField:createDescriptionTextField];
+    [self propose:printer.location insteadOf:_found.location inField:createLocationTextField];
+    _found = printer;
+
+    PMDriver *driver = [PMModelCatalog driverForPrinter:printer inDrivers:_drivers];
+    if (driver) [self useDriver:driver];
+    else        [self useGenericDriver];
+}
+
+/* The host, port and queue if they make the same address, or else only the
+ * address, such as "usb://…" and "dnssd://…". */
+- (void)useAddress:(NSString *)uri
+{
+    PMProtocol protocol = [PMDeviceURI protocolOfURI:uri];
+    NSString  *host     = [PMDeviceURI hostOfURI:uri];
+    NSString  *port     = [PMDeviceURI portOfURI:uri];
+    NSString  *queue    = [PMDeviceURI queueOfURI:uri];
+    NSString  *made     = [PMDeviceURI URIWithHost:host port:port queue:queue
+                                          protocol:protocol];
+    NSString  *given    = [PMDeviceURI normalizedURI:uri];
+    BOOL       same     = [[PMDeviceURI normalizedURI:made] isEqualToString:given];
+    /* The usual port may be written or not. */
+    if (!same && [port isEqualToString:[PMDeviceURI defaultPortForProtocol:protocol]]) {
+        NSString *hostAndPort = [NSString stringWithFormat:@"%@:%@", host, port];
+        NSString *(^without)(NSString *) = ^(NSString *address) {
+            return [PMDeviceURI normalizedURI:
+                [address stringByReplacingOccurrencesOfString:hostAndPort withString:host]];
+        };
+        same = [without(made) isEqualToString:without(uri)];
+    }
+    if (same && [host rangeOfString:@"%"].location == NSNotFound) {
+        [createProtocolPopupButton selectItemAtIndex:protocol];
+        [self protocolPopupChanged:nil];
+        [createHostTextField setStringValue:host];
+        [createPortTextField setStringValue:port];
+        [createQueuePathTextField setStringValue:
+            [queue hasPrefix:@"/"] ? [queue substringFromIndex:1] : queue];
+        _URITyped = NO;
+        [self updateURI];
+    } else {
+        [createHostTextField setStringValue:@""];
+        [createDeviceURITextField setStringValue:uri];
+        _URITyped = YES;
+    }
+}
+
+/* What the user has typed is kept. */
+- (void)propose:(NSString *)text insteadOf:(NSString *)old inField:(NSTextField *)field
+{
+    NSString *typed = [self textOfField:field];
+    if ([typed length] == 0 || [typed isEqualToString:old]) [field setStringValue:text];
+}
+
+- (void)useGenericDriver
+{
     if ([createMakePopupButton indexOfItemWithTitle:@"Generic"] >= 0)
         [createMakePopupButton selectItemWithTitle:@"Generic"];
     [self fillModels];
+}
+
+- (void)useDriver:(PMDriver *)driver
+{
+    if ([createMakePopupButton indexOfItemWithTitle:[driver make]] >= 0)
+        [createMakePopupButton selectItemWithTitle:[driver make]];
+    else
+        [createMakePopupButton selectItemAtIndex:0];
+    [self fillModels];
+    if ([createModelPopupButton indexOfItemWithTitle:[driver name]] < 0) return;
+    [createModelPopupButton selectItemWithTitle:[driver name]];
+    [self fillPapers];
 }
 
 /* The models of the chosen make, with a PostScript one, if any, selected. */

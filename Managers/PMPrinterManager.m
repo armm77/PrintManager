@@ -214,6 +214,11 @@
                                                 error:error];
 }
 
+- (NSArray<PMFoundPrinter *> *)findPrintersWithError:(NSError **)error
+{
+    return [_privilegedHelperClient findPrintersWithError:error];
+}
+
 - (NSDictionary *)readPPDForPrinterName:(NSString *)name
 {
     return [_privilegedHelperClient readPPDForPrinter:name error:nil];

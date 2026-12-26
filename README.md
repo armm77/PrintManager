@@ -5,6 +5,7 @@ after the one of OPENSTEP. It is a GNUstep front end for CUPS, for Linux and
 FreeBSD.
 
 - List of printers with their state, updated on its own.
+- Find the printers of the network and those connected to the computer.
 - Create printers over IPP, JetDirect and the other protocols of CUPS, or with
   any address, such as those of USB; modify and delete them.
 - Driver, paper size, resolution, two-sided printing and media source.
@@ -158,6 +159,7 @@ Managers/
 Models/
   PMPrinter, PMPrintJob       A printer and a job
   PMDeviceURI                 Address of a printer
+  PMFoundPrinter              A printer that the search has found
   PMDriver, PMPaperSize       A driver and a paper size
   PMErrorDomain               Error codes
 
@@ -170,6 +172,9 @@ Screenshots/                  Images of this file
 - CUPS is always used through libcups: no commands such as `lpstat` are run.
 - What takes time goes in the background. The printer list is refreshed every 3
   seconds, and the table changes only if the list does.
+- *Create* asks the service for the printers that CUPS finds: those that answer
+  over SNMP, by USB and, if `avahi-daemon` is running, over Bonjour. It takes up
+  to 10 seconds, and the window may be used meanwhile.
 - The options of the driver are written as defaults of the printer's PPD, as
   `lpadmin` does, and also in `lpoptions`.
 

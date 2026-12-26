@@ -42,44 +42,28 @@ static NSLock *PMCatalogLock(void)
     return drivers;
 }
 
-/* The drivers that come with CUPS itself. */
+/* The drivers that come with CUPS itself, in its sample.drv. */
 + (NSArray<PMDriver *> *)builtinDrivers
 {
     static NSArray *sBuiltin = nil;
     static dispatch_once_t sOnce;
     dispatch_once(&sOnce, ^{
         sBuiltin = [self driversWithEntries:@[
-            /* DYMO */
             @"drv:///sample.drv/dymo.ppd\tDYMO\tDYMO Label Printer",
-            /* Epson */
-            @"drv:///sample.drv/epson24.ppd\tEpson\tEpson 24-pin Series",
-            @"drv:///sample.drv/epson9.ppd\tEpson\tEpson 9-pin Series",
-            /* Fuji Xerox */
-            @"drv:///sample.drv/fujixerox.ppd\tFuji Xerox\tFuji Xerox DocuPrint Series",
-            /* Generic */
-            @"drv:///sample.drv/generic-bw.ppd\tGeneric\tGeneric PCL Laser Printer",
+            @"drv:///sample.drv/epson9.ppd\tEpson\tEpson 9-Pin Series",
+            @"drv:///sample.drv/epson24.ppd\tEpson\tEpson 24-Pin Series",
+            @"drv:///sample.drv/generpcl.ppd\tGeneric\tGeneric PCL Laser Printer",
             @"drv:///sample.drv/generic.ppd\tGeneric\tGeneric PostScript Printer",
-            @"drv:///sample.drv/pxlcolor.ppd\tGeneric\tGeneric PCL 6/PCL XL Printer",
-            /* HP */
             @"drv:///sample.drv/deskjet.ppd\tHP\tHP DeskJet Series",
             @"drv:///sample.drv/laserjet.ppd\tHP\tHP LaserJet Series PCL 4/5",
-            /* Index */
-            @"drv:///sample.drv/index3.ppd\tIndex\tIndex Label Printer v3",
-            @"drv:///sample.drv/index4.ppd\tIndex\tIndex Label Printer v4",
-            /* Intellitech */
-            @"drv:///sample.drv/intelibar.ppd\tIntellitech\tIntellitech InteliBar Label Printer, 2.3",
-            /* Oki */
-            @"drv:///sample.drv/oki24.ppd\tOki\tOki 24-pin Series",
-            @"drv:///sample.drv/oki9.ppd\tOki\tOki 9-pin Series",
-            /* Raw */
-            @"raw\tRaw\tRaw Queue (no PPD)",
-            /* Ricoh */
-            @"drv:///sample.drv/ricohaficio.ppd\tRicoh\tRicoh Aficio Series",
-            /* Zebra */
-            @"drv:///sample.drv/cpcl.ppd\tZebra\tZebra CPCL Label Printer",
-            @"drv:///sample.drv/epl1.ppd\tZebra\tZebra EPL1 Label Printer",
-            @"drv:///sample.drv/epl2.ppd\tZebra\tZebra EPL2 Label Printer",
-            @"drv:///sample.drv/zpl.ppd\tZebra\tZebra ZPL Label Printer",
+            @"drv:///sample.drv/intelbar.ppd\tIntellitech\tIntellitech IntelliBar Label Printer, 2.4",
+            @"drv:///sample.drv/okidata9.ppd\tOki\tOki 9-Pin Series",
+            @"drv:///sample.drv/okidat24.ppd\tOki\tOki 24-Pin Series",
+            @"raw\tRaw\tRaw Queue",
+            @"drv:///sample.drv/zebracpl.ppd\tZebra\tZebra CPCL Label Printer",
+            @"drv:///sample.drv/zebraep1.ppd\tZebra\tZebra EPL1 Label Printer",
+            @"drv:///sample.drv/zebraep2.ppd\tZebra\tZebra EPL2 Label Printer",
+            @"drv:///sample.drv/zebra.ppd\tZebra\tZebra ZPL Label Printer",
         ]];
     });
     return sBuiltin;
@@ -211,6 +195,41 @@ static BOOL PMOverlap(NSString *a, NSString *b)
                        options:NSCaseInsensitiveSearch].location != NSNotFound
             && [makes containsObject:[hint objectAtIndex:1]])
             return [hint objectAtIndex:1];
+    return nil;
+}
+
+/* The words of a name, to compare it: "HP LaserJet-4" is "hp laserjet 4 ". */
++ (NSString *)wordsOfName:(NSString *)name
+{
+    NSMutableString *words = [NSMutableString string];
+    for (NSString *word in [[name lowercaseString] componentsSeparatedByCharactersInSet:
+                               [[NSCharacterSet alphanumericCharacterSet] invertedSet]])
+        if ([word length] > 0) [words appendFormat:@"%@ ", word];
+    return words;
+}
+
++ (PMDriver *)driverForPrinter:(PMFoundPrinter *)printer
+                     inDrivers:(NSArray<PMDriver *> *)drivers
+{
+    /* Whole words, so that a "LaserJet 4" does not take that of a "4000". */
+    NSString *model = [self wordsOfName:printer.model];
+    if ([[model componentsSeparatedByString:@" "] count] > 2)
+        for (PMDriver *driver in drivers)
+            if ([[self wordsOfName:[driver name]] hasPrefix:model]) return driver;
+
+    /* From the best to the worst, with the generic drivers of CUPS. */
+    NSArray *generic = @[ @[ @"POSTSCRIPT", @"generic"  ],
+                          @[ @"PS",         @"generic"  ],
+                          @[ @"PCL",        @"generpcl" ] ];
+    for (NSArray *pair in generic)
+        for (NSString *language in printer.languages) {
+            /* "POSTSCRIPT LEVEL 3" and "PCL5E" too. */
+            if (![language hasPrefix:[pair objectAtIndex:0]]
+                || [language hasPrefix:@"PCLXL"] || [language hasPrefix:@"PCLM"]) continue;
+            for (PMDriver *driver in drivers)
+                if ([[PMDriver baseNameOfFile:[driver key]]
+                        isEqualToString:[pair objectAtIndex:1]]) return driver;
+        }
     return nil;
 }
 

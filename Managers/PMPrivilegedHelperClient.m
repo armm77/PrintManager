@@ -12,6 +12,7 @@
 #import "PMHelperConnection.h"
 #import "../Helpers/printmanagerd/PMDaemonProtocol.h"
 #import "../Models/PMErrorDomain.h"
+#import "../Models/PMFoundPrinter.h"
 
 @implementation PMPrivilegedHelperClient
 
@@ -204,6 +205,27 @@
     if (![data isKindOfClass:[NSDictionary class]]) return [NSArray array];
     NSArray *opts = [data objectForKey:@"options"];
     return [opts isKindOfClass:[NSArray class]] ? opts : [NSArray array];
+}
+
+- (NSArray<PMFoundPrinter *> *)findPrintersWithError:(NSError **)error
+{
+    NSDictionary *response = [[self connection] sendAction:@PMDaemonActionFindPrinters
+                                                   printer:nil
+                                                    params:nil
+                                                     error:error];
+    if (![[response objectForKey:@"ok"] boolValue]) return nil;
+
+    NSDictionary   *data     = [response objectForKey:@"data"];
+    NSMutableArray *printers = [NSMutableArray array];
+    if (![data isKindOfClass:[NSDictionary class]]) return printers;
+    NSArray *found = [data objectForKey:@PMDaemonFoundPrinters];
+    if (![found isKindOfClass:[NSArray class]]) return printers;
+    for (NSDictionary *one in found) {
+        if (![one isKindOfClass:[NSDictionary class]]) continue;
+        PMFoundPrinter *printer = [PMFoundPrinter printerWithDictionary:one];
+        if (printer) [printers addObject:printer];
+    }
+    return printers;
 }
 
 - (BOOL)setPrinterOptions:(NSDictionary *)options

@@ -10,6 +10,7 @@
 
 #import <Foundation/Foundation.h>
 #import "../Models/PMDriver.h"
+#import "../Models/PMFoundPrinter.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -38,6 +39,13 @@ NS_ASSUME_NONNULL_BEGIN
                                      URI:(NSString *)uri
                                inDrivers:(NSArray<PMDriver *> *)drivers;
 
+/** The driver of a printer that has been found: the one for its model or, if
+ *  there is none, a generic one of a language it understands. nil if there is
+ *  neither. */
++ (nullable PMDriver *)driverForPrinter:(PMFoundPrinter *)printer
+                              inDrivers:(NSArray<PMDriver *> *)drivers;
+
 @end
+
 
 NS_ASSUME_NONNULL_END

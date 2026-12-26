@@ -68,6 +68,11 @@
 "Date:" = "Fecha:";
 "The test page could not be created." = "No se ha podido crear la página de prueba.";
 "Automatic" = "Automático";
+"Searching..." = "Buscando...";
+"Search not available" = "No se puede buscar";
+"No printers found" = "No hay impresoras";
+"Choose a printer" = "Elija una impresora";
+"Search Again" = "Buscar de nuevo";
 "%@, default printer" = "%@, predeterminada";
 "Printers" = "Impresoras";
 "Printing" = "Imprimiendo";

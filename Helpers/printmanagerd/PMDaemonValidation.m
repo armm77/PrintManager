@@ -202,8 +202,9 @@ BOOL PMDaemonValidateRequest(NSDictionary *req, NSString **err)
     if (action == nil) return NO;                      /* present, wrong type */
     if ([action length] == 0) { if (err) *err = @"Missing 'action' field."; return NO; }
 
-    /* ping is the only action with no arguments. */
-    if ([action isEqualToString:@PMDaemonActionPing]) return YES;
+    /* These have no arguments. */
+    if ([action isEqualToString:@PMDaemonActionPing] ||
+        [action isEqualToString:@PMDaemonActionFindPrinters]) return YES;
 
     /* params must be an object if present. */
     id rawParams = [req objectForKey:@PMDaemonKeyParams];

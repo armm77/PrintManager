@@ -25,7 +25,7 @@
  * ──────────────
  *   { "version": "1.0",
  *     "action":  "<PMDaemonActionXxx>",
- *     "printer": "<name>",          // all but ping
+ *     "printer": "<name>",          // all but ping and find-printers
  *     "params":  { ... }            // action-specific, see below
  *   }
  *
@@ -34,7 +34,7 @@
  *   { "ok":    true | false,
  *     "error": "<human-readable message>" | null,
  *     "code":  <IPP status int> | 0,
- *     "data":  { ... } | null       // read-ppd response: {"keys": {...}}
+ *     "data":  { ... } | null       // of read-ppd and find-printers
  *   }
  */
 
@@ -86,6 +86,9 @@
  *
  * PPD inspection (read-only, runs as root to read /etc/cups/ppd/)
  *   read-ppd         printer+params{keys?:"NickName,DefaultPageSize,..."}
+ *
+ * Printers that may be created (CUPS only tells them to an administrator)
+ *   find-printers    data: {printers: [{uri,model,info,location,device-id}]}
  */
 #define PMDaemonActionCreatePrinter    "create-printer"
 #define PMDaemonActionModifyPrinter    "modify-printer"
@@ -98,6 +101,15 @@
 #define PMDaemonActionSetPaperSize     "set-paper-size"
 #define PMDaemonActionSetDefault       "set-default"
 #define PMDaemonActionReadPPD          "read-ppd"
+#define PMDaemonActionFindPrinters     "find-printers"
+
+/* ── Reply to find-printers ──────────────────────────────────────── */
+#define PMDaemonFoundPrinters   "printers"
+#define PMDaemonFoundURI        "uri"
+#define PMDaemonFoundModel      "model"
+#define PMDaemonFoundInfo       "info"
+#define PMDaemonFoundLocation   "location"
+#define PMDaemonFoundDeviceID   "device-id"
 
 /* ── Health check (no auth required) ────────────────────────────── */
 #define PMDaemonActionPing             "ping"
@@ -107,6 +119,7 @@
 #define PM_DAEMON_MAX_RESPONSE_BYTES (256 * 1024)  /* 256 KB — for read-ppd with many keys   */
 #define PM_DAEMON_RECV_TIMEOUT_SECS  5             /* for a request to arrive whole           */
 #define PM_DAEMON_CUPS_TIMEOUT_SECS  30            /* the daemon's wait for a cupsd reply     */
+#define PM_DAEMON_FIND_SECS          10            /* for the printers to answer a search      */
 #define PM_DAEMON_REPLY_TIMEOUT_SECS 75            /* the app's wait for the daemon: longer
                                                       than two of the above, as installing a
                                                       driver can take cupsd many seconds      */

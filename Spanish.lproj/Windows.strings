@@ -62,6 +62,7 @@
 "Locked" = "Bloqueado";
 "Description:" = "Descripción:";
 "Location:" = "Ubicación:";
+"Found:" = "Halladas:";
 "Protocol:" = "Protocolo:";
 "Host:" = "Equipo:";
 "Port:" = "Pto.:";

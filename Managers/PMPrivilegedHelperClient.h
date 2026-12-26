@@ -10,6 +10,8 @@
 
 #import <Foundation/Foundation.h>
 
+@class PMFoundPrinter;
+
 NS_ASSUME_NONNULL_BEGIN
 
 /**
@@ -89,6 +91,11 @@ NS_ASSUME_NONNULL_BEGIN
                forPrinter:(NSString *)name
                     error:(NSError * _Nullable * _Nullable)error;
 
+/** The printers that CUPS finds. It takes several seconds. nil on error. */
+- (nullable NSArray<PMFoundPrinter *> *)findPrintersWithError:
+    (NSError * _Nullable * _Nullable)error;
+
 @end
+
 
 NS_ASSUME_NONNULL_END

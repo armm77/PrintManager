@@ -9,6 +9,7 @@
 */
 
 #import "PMPrinterFormController.h"
+#import "../Models/PMFoundPrinter.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -24,6 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
     IBOutlet NSTextField   *createNameTextField;
     IBOutlet NSTextField   *createDescriptionTextField;
     IBOutlet NSTextField   *createLocationTextField;
+    IBOutlet NSPopUpButton *createFoundPopupButton;
     IBOutlet NSPopUpButton *createProtocolPopupButton;
     IBOutlet NSTextField   *createHostTextField;
     IBOutlet NSTextField   *createPortTextField;
@@ -39,11 +41,15 @@ NS_ASSUME_NONNULL_BEGIN
 
     NSArray<PMDriver *>    *_drivers;
     NSString               *_paper;    /* kept when the model changes */
+    PMFoundPrinter         *_found;    /* the chosen one, if any */
+    BOOL                    _searching;
 }
 
-/** Opens the window, empty. */
+/** Opens the window, empty, and looks for printers. */
 - (void)showWindow;
 
+/** Fills the window with the chosen printer, or searches again. */
+- (IBAction)foundPopupChanged:(nullable id)sender;
 - (IBAction)protocolPopupChanged:(nullable id)sender;
 - (IBAction)makePopupChanged:(nullable id)sender;
 /** The papers are those of the model. */

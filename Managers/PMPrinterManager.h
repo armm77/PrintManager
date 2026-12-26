@@ -13,6 +13,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@class PMFoundPrinter;
 @class PMPrinter;
 @class PMPrivilegedHelperClient;
 
@@ -50,6 +51,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)setPrinterWithName:(NSString *)name shared:(BOOL)shared error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)setPrinterWithName:(NSString *)name paperSize:(NSString *)mediaFlag error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)setDefaultPrinterWithName:(NSString *)name error:(NSError * _Nullable * _Nullable)error;
+
+/** The printers that CUPS finds, to create one of them. It takes several
+ *  seconds, so not from the main thread. nil on error. */
+- (nullable NSArray<PMFoundPrinter *> *)findPrintersWithError:
+    (NSError * _Nullable * _Nullable)error;
 
 /** Reads PPD keys for a printer via the daemon (can read root-owned PPD files).
  *  Returns dict with keys: NickName, ModelName, PCFileName, DefaultPageSize */

@@ -61,6 +61,7 @@ PrintManager_HEADER_FILES = \
     Models/PMPrinter.h \
     Models/PMDeviceURI.h \
     Models/PMDriver.h \
+    Models/PMFoundPrinter.h \
     Models/PMPrintJob.h \
     Models/PMErrorDomain.h
 
@@ -90,6 +91,7 @@ PrintManager_OBJC_FILES = \
     Models/PMPrinter.m \
     Models/PMDeviceURI.m \
     Models/PMDriver.m \
+    Models/PMFoundPrinter.m \
     Models/PMPaperSize.m \
     Models/PMPrintJob.m \
     Models/PMErrorDomain.m

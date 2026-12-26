@@ -316,6 +316,60 @@ static NSDictionary *PDErrorResponse(NSString *msg, int code)
               @"code": @(code), @"data": [NSNull null] };
 }
 
+/* The printers that CUPS finds, on the network and on the ports. It also gives
+ * the names of its protocols, such as "socket", and the serial and parallel
+ * ports, which are not printers: those have no "://". nil if it fails. */
+static NSArray *PDFindPrinters(http_t *http, ipp_status_t *status)
+{
+    ipp_t *request = ippNewRequest(IPP_OP_CUPS_GET_DEVICES);
+    ippAddInteger(request, IPP_TAG_OPERATION, IPP_TAG_INTEGER,
+                  "timeout", PM_DAEMON_FIND_SECS);
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_NAME,
+                 "requesting-user-name", NULL, "root");
+    ipp_t *response = cupsDoRequest(http, request, "/");
+    *status = cupsLastError();
+    if (*status == IPP_STATUS_ERROR_NOT_FOUND) {
+        ippDelete(response);
+        return @[];
+    }
+    if (!response || *status > IPP_STATUS_OK_EVENTS_COMPLETE) {
+        ippDelete(response);
+        return nil;
+    }
+
+    NSDictionary *keys = @{ @"device-uri":            @PMDaemonFoundURI,
+                            @"device-make-and-model": @PMDaemonFoundModel,
+                            @"device-info":           @PMDaemonFoundInfo,
+                            @"device-location":       @PMDaemonFoundLocation,
+                            @"device-id":             @PMDaemonFoundDeviceID };
+    NSMutableArray      *found  = [NSMutableArray array];
+    NSMutableDictionary *device = nil;
+    for (ipp_attribute_t *attr = ippFirstAttribute(response); attr;
+         attr = ippNextAttribute(response)) {
+        /* An empty attribute goes between one printer and the next. */
+        if (ippGetGroupTag(attr) != IPP_TAG_PRINTER || !ippGetName(attr)) {
+            device = nil;
+            continue;
+        }
+        if (!device) {
+            device = [NSMutableDictionary dictionary];
+            [found addObject:device];
+        }
+        const char *text = ippGetString(attr, 0, NULL);
+        NSString   *key  = [keys objectForKey:@(ippGetName(attr))];
+        NSString   *value = text ? [NSString stringWithUTF8String:text] : nil;
+        if (key && value) [device setObject:value forKey:key];
+    }
+    ippDelete(response);
+
+    return [found filteredArrayUsingPredicate:
+        [NSPredicate predicateWithBlock:^BOOL(id one, NSDictionary *bindings) {
+            (void)bindings;
+            NSString *uri = [one objectForKey:@PMDaemonFoundURI] ?: @"";
+            return [uri rangeOfString:@"://"].location != NSNotFound;
+        }]];
+}
+
 static NSDictionary *PDIPPError(ipp_status_t st)
 {
     NSString *msg = [NSString stringWithFormat:@"IPP error %d: %s",
@@ -896,6 +950,19 @@ static NSDictionary *PDSetDefaults(http_t *http, NSString *printer,
         }
 
         return PDOKResponseWithData(ppdData);
+    }
+
+    /* ── find-printers ─────────────────────────────────────────── */
+    if ([action isEqualToString:@PMDaemonActionFindPrinters]) {
+        http_t *http = PDOpenCUPS();
+        if (!http) return PDErrorResponse(@"Cannot connect to cupsd", 0);
+        ipp_status_t status = IPP_STATUS_OK;
+        NSArray *found = PDFindPrinters(http, &status);
+        httpClose(http);
+        if (!found) return PDIPPError(status);
+        syslog(LOG_INFO, "printmanagerd: find-printers found=%lu",
+               (unsigned long)[found count]);
+        return PDOKResponseWithData(@{ @PMDaemonFoundPrinters: found });
     }
 
     /* ── unknown action ─────────────────────────────────────────── */
