@@ -12,6 +12,7 @@
 #import "PMOperationCoordinator.h"
 #import "PMLocalization.h"
 #import "PMTableSetup.h"
+#import "PMWindow.h"
 #import "../Managers/PMPrinterManager.h"
 #import "../Managers/PMCUPSClient.h"
 #import "../Managers/PMSecurityManager.h"
@@ -71,10 +72,7 @@
                   title:NSLocalizedString(@"Printers", @"Printers window title")];
         return;
     }
-    /* In the middle when it opens; if it is already open, where the user has it. */
-    if (![printersWindow isVisible] && ![printersWindow isMiniaturized])
-        [printersWindow center];
-    [printersWindow makeKeyAndOrderFront:sender];
+    PMShowWindow(printersWindow);
     [self refreshPrinters:nil];
     [self startRefreshTimer];
 }
@@ -204,11 +202,11 @@
 
 - (void)setupPrintersTable
 {
-    const CGFloat widths[] = { 148.0, 131.0, 103.0 };
+    const CGFloat widths[] = { 148.0, 187.0, 103.0 };
     [printersTableView setDataSource:self];
     [printersTableView setDelegate:self];
     PMSetupTable(printersTableView, @[ @"Name", @"Type", @"Host" ], widths,
-                 NSMakeRect(8.0, 7.0, 406.0, 127.0));
+                 NSMakeRect(8.0, 7.0, 462.0, 127.0));
 }
 
 
@@ -293,8 +291,12 @@
 - (void)updateDetailsForSelectedPrinter
 {
     PMPrinter *printer = [self selectedPrinter];
-    [statusTextField setStringValue:printer ? PMPrinterStatusText(printer)
-        : NSLocalizedString(@"No printer selected", @"No printer selected")];
+    NSString  *text    = printer ? PMPrinterStatusText(printer)
+        : NSLocalizedString(@"No printer selected", @"No printer selected");
+    if ([printer isDefaultPrinter])
+        text = [NSString stringWithFormat:
+            NSLocalizedString(@"%@, default printer", @"State of the default printer"), text];
+    [statusTextField setStringValue:text];
 }
 
 /* ── IBActions ───────────────────────────────────────────────────── */
@@ -360,6 +362,18 @@
 }
 
 /* ── NSTableViewDelegate ─────────────────────────────────────────── */
+
+/* The default printer is in bold. */
+- (void)tableView:(NSTableView *)tableView
+  willDisplayCell:(id)cell
+   forTableColumn:(NSTableColumn *)column
+              row:(NSInteger)row
+{
+    if (row < 0 || row >= (NSInteger)[_printers count]) return;
+    CGFloat size = [[cell font] pointSize];
+    [cell setFont:[[_printers objectAtIndex:(NSUInteger)row] isDefaultPrinter]
+        ? [NSFont boldSystemFontOfSize:size] : [NSFont systemFontOfSize:size]];
+}
 
 - (void)tableViewSelectionDidChange:(NSNotification *)notification
 {

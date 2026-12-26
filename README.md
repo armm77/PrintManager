@@ -44,15 +44,14 @@ sudo service cupsd start
 
 ## Building
 
-The application and the service are built separately. On FreeBSD use `gmake`
-instead of `make`:
+This builds the application and the service. On FreeBSD use `gmake` instead of
+`make`:
 
 ```sh
 make
-make -C Helpers/printmanagerd
 ```
 
-After updating the sources, build both again and reinstall the service.
+After updating the sources, build again and reinstall the service.
 
 ## Installing
 
@@ -141,6 +140,7 @@ Controllers/
   PMCreatePrinterController   Create window
   PMModifyPrinterController   Modify window
   PMTableSetup                Columns of the tables
+  PMWindow                    Opens the windows in the middle of the screen
   PMLocalization              Translation of the windows and the states
 
 Managers/

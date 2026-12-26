@@ -12,6 +12,7 @@
 #import "PMLocalization.h"
 #import "PMOperationCoordinator.h"
 #import "PMPrintersController.h"
+#import "PMWindow.h"
 #import "../Managers/PMCUPSClient.h"
 #import "../Managers/PMModelCatalog.h"
 #import "../Managers/PMPrinterManager.h"
@@ -59,7 +60,7 @@
         return;
     }
     [self resetForm];
-    [createPrinterWindow makeKeyAndOrderFront:nil];
+    PMShowWindow(createPrinterWindow);
 }
 
 - (void)resetForm

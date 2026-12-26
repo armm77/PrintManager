@@ -12,6 +12,7 @@
 #import "PMOperationCoordinator.h"
 #import "PMLocalization.h"
 #import "PMTableSetup.h"
+#import "PMWindow.h"
 #import "../Managers/PMQueueManager.h"
 #import "../Managers/PMCUPSClient.h"
 #import "../Models/PMPrinter.h"
@@ -101,7 +102,7 @@
     [_printJobs removeAllObjects];
     _errorShown = NO;
     [self updateQueueWindowForPrinter:_currentPrinter jobs:_printJobs error:nil];
-    [queueWindow makeKeyAndOrderFront:self];
+    PMShowWindow(queueWindow);
     [self refreshQueue:nil];
     [self startRefreshTimer];
 }

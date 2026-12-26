@@ -11,6 +11,7 @@
 #import "PMModifyPrinterController.h"
 #import "PMLocalization.h"
 #import "PMOperationCoordinator.h"
+#import "PMWindow.h"
 #import "../Helpers/printmanagerd/PMPlatform.h"
 #import "../Managers/PMCUPSClient.h"
 #import "../Managers/PMModelCatalog.h"
@@ -86,7 +87,7 @@
             if (![name isEqualToString:self->_requested]) return;
             self->_requested = nil;
             [self fillWithPrinter:current paper:paper ?: [current paperSize] ?: @"" sizes:sizes];
-            [self->modifyWindow makeKeyAndOrderFront:nil];
+            PMShowWindow(self->modifyWindow);
         });
     });
 }

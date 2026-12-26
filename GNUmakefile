@@ -45,6 +45,7 @@ PrintManager_HEADER_FILES = \
     Controllers/PMCreatePrinterController.h \
     Controllers/PMModifyPrinterController.h \
     Controllers/PMTableSetup.h \
+    Controllers/PMWindow.h \
     Managers/PMPrinterManagerDelegate.h \
     Managers/PMQueueManagerDelegate.h \
     Managers/PMSecurityManager.h \
@@ -75,6 +76,7 @@ PrintManager_OBJC_FILES = \
     Controllers/PMCreatePrinterController.m \
     Controllers/PMModifyPrinterController.m \
     Controllers/PMTableSetup.m \
+    Controllers/PMWindow.m \
     Managers/PMSecurityManager.m \
     Managers/PMAuditLogger.m \
     Managers/PMDiagnosticsManager.m \
