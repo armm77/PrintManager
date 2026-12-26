@@ -78,7 +78,9 @@ service_do() {
 
 service_is_active() {
     case "$PM_SYSTEM" in
-    freebsd) service "$SERVICE_NAME" onestatus >/dev/null 2>&1 ;;
+    # Only root can read the pid file, so the others look for the process.
+    freebsd) service "$SERVICE_NAME" onestatus >/dev/null 2>&1 ||
+                 pgrep -f "^$DAEMON_PATH\$" >/dev/null 2>&1 ;;
     *)       systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null ;;
     esac
 }

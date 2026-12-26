@@ -78,8 +78,6 @@ if ! service_manager_available; then
 elif [ ! -f "$SERVICE_PATH" ]; then
     fail "service" "not found at $SERVICE_PATH — run: sudo Packaging/scripts/printmanager-install-daemon.sh"
 else
-    # On FreeBSD the pid file is only readable by root, but status finds the
-    # process anyway.
     if service_is_active; then
         ok "daemon is active"
     else
@@ -117,6 +115,9 @@ CURRENT_USER=$(id -un)
 # matches inside '_lpadmin' since '_' is itself a word character.
 if id -Gn "$CURRENT_USER" 2>/dev/null | tr ' ' '\n' | grep -qxE 'lpadmin|_lpadmin'; then
     ok "current user ($CURRENT_USER) is in lpadmin"
+    # A session keeps the groups it had when it was opened.
+    id -Gn | tr ' ' '\n' | grep -qxE 'lpadmin|_lpadmin' ||
+        fail "this session" "opened before joining lpadmin — log out and back in"
 else
     warn "current user ($CURRENT_USER) is NOT in lpadmin"
     warn "Add with: sudo $ADD_USER_CMD $CURRENT_USER  (then log out and back in)"
