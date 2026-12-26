@@ -42,6 +42,9 @@ PrintManager_HEADER_FILES = \
     Controllers/PMPrintersController.h \
     Controllers/PMQueueController.h \
     Controllers/PMPrinterFormController.h \
+    Controllers/PMCreatePrinterController.h \
+    Controllers/PMModifyPrinterController.h \
+    Controllers/PMTableSetup.h \
     Managers/PMPrinterManagerDelegate.h \
     Managers/PMQueueManagerDelegate.h \
     Managers/PMSecurityManager.h \
@@ -50,9 +53,12 @@ PrintManager_HEADER_FILES = \
     Managers/PMPrivilegedHelperClient.h \
     Managers/PMHelperConnection.h \
     Managers/PMCUPSClient.h \
+    Managers/PMModelCatalog.h \
     Managers/PMPrinterManager.h \
     Managers/PMQueueManager.h \
     Models/PMPrinter.h \
+    Models/PMDeviceURI.h \
+    Models/PMDriver.h \
     Models/PMPrintJob.h \
     Models/PMErrorDomain.h
 
@@ -65,15 +71,21 @@ PrintManager_OBJC_FILES = \
     Controllers/PMPrintersController.m \
     Controllers/PMQueueController.m \
     Controllers/PMPrinterFormController.m \
+    Controllers/PMCreatePrinterController.m \
+    Controllers/PMModifyPrinterController.m \
+    Controllers/PMTableSetup.m \
     Managers/PMSecurityManager.m \
     Managers/PMAuditLogger.m \
     Managers/PMDiagnosticsManager.m \
     Managers/PMPrivilegedHelperClient.m \
     Managers/PMHelperConnection.m \
     Managers/PMCUPSClient.m \
+    Managers/PMModelCatalog.m \
     Managers/PMPrinterManager.m \
     Managers/PMQueueManager.m \
     Models/PMPrinter.m \
+    Models/PMDeviceURI.m \
+    Models/PMDriver.m \
     Models/PMPaperSize.m \
     Models/PMPrintJob.m \
     Models/PMErrorDomain.m

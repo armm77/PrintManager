@@ -8,7 +8,6 @@
 "Audit log path:\n%@\n\nMost recent entries (newest last):\n\n%@" = "Archivo del registro:\n%@\n\nEntradas más recientes (la última, al final):\n\n%@";
 "Audit log path:\n%@\n\nNo administrative operations have been logged yet." = "Archivo del registro:\n%@\n\nTodavía no se ha registrado ninguna operación.";
 "CUPS Error" = "Error de CUPS";
-"CUPS Operation" = "Operación de CUPS";
 "CUPS Printer" = "Impresora de CUPS";
 "CUPS cannot convert this kind of file. Install the package cups-filters." = "CUPS no sabe convertir este tipo de archivo. Instala el paquete cups-filters.";
 "Cancel" = "Cancelar";
@@ -71,7 +70,6 @@
 "Resume Print Job" = "Reanudar trabajo de impresión";
 "Resume Printer" = "Reanudar impresora";
 "Security Status" = "Estado de la seguridad";
-"Select a printer before deleting it." = "Selecciona una impresora antes de eliminarla.";
 "Select a printer before opening the modify window." = "Selecciona una impresora antes de abrir la ventana de modificar.";
 "Serial" = "Serie";
 "Service: printmanagerd (Unix domain socket)\nSocket: %s\nUser: %@\n" = "Servicio: printmanagerd (socket de dominio Unix)\nSocket: %s\nUsuario: %@\n";
@@ -90,7 +88,6 @@
 "The queue window could not be loaded." = "No se ha podido cargar la ventana de la cola.";
 "Unable to clear audit log." = "No se ha podido borrar el registro.";
 "Unable to create the audit log file." = "No se ha podido crear el archivo del registro.";
-"Unable to create the printer." = "No se ha podido crear la impresora.";
 "Unable to open the audit log file.\n\nPath:\n%@" = "No se ha podido abrir el archivo del registro.\n\nRuta:\n%@";
 "Unable to open the audit log folder.\n\nPath:\n%@" = "No se ha podido abrir la carpeta del registro.\n\nRuta:\n%@";
 "Unable to prepare the audit log directory." = "No se ha podido preparar la carpeta del registro.";

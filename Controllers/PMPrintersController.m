@@ -11,6 +11,7 @@
 #import "PMPrintersController.h"
 #import "PMOperationCoordinator.h"
 #import "PMLocalization.h"
+#import "PMTableSetup.h"
 #import "../Managers/PMPrinterManager.h"
 #import "../Managers/PMCUPSClient.h"
 #import "../Managers/PMSecurityManager.h"
@@ -46,42 +47,17 @@
     return self;
 }
 
-/* ── Window loading ───────────────────────────────────────────────── */
-
 - (BOOL)loadWindowIfNeeded
 {
     if (printersWindow) return YES;
-
-    NSArray *before = [NSApp windows];
-
     [NSBundle loadNibNamed:@"Printers" owner:self];
-    if (!printersWindow)
-        [NSBundle loadNibNamed:@"Printers.gorm" owner:self];
-
-    /* Fallback: find newly created window by title if outlet is still nil. */
-    if (!printersWindow) {
-        for (NSWindow *w in [NSApp windows]) {
-            if ([before containsObject:w]) continue;
-            NSString *t = [[w title] lowercaseString];
-            if ([t rangeOfString:@"printer"].location != NSNotFound ||
-                [t rangeOfString:@"impresora"].location != NSNotFound) {
-                printersWindow = w;
-                break;
-            }
-        }
-    }
-
-    if (!printersWindow) {
-        NSLog(@"PMPrintersController: loaded Printers.gorm but printersWindow outlet "
-              @"is still nil. Set File's Owner to PMPrintersController in Gorm.app "
-              @"and connect the window to the 'printersWindow' outlet.");
-    }
+    if (!printersWindow) return NO;
     PMLocalizeWindow(printersWindow);
     [printersWindow setDelegate:self];
     [self setupButtonImages];
     [self setupPrintersTable];
     [self updateButtons];
-    return (printersWindow != nil);
+    return YES;
 }
 
 - (IBAction)showPrintersWindow:(id)sender
@@ -225,44 +201,11 @@
 
 - (void)setupPrintersTable
 {
+    const CGFloat widths[] = { 148.0, 131.0, 103.0 };
     [printersTableView setDataSource:self];
     [printersTableView setDelegate:self];
-    [printersTableView setHeaderView:nil];
-    [printersTableView setGridStyleMask:0];
-    [printersTableView setIntercellSpacing:NSMakeSize(0.0, 0.0)];
-
-    NSArray *identifiers = @[ @"Name", @"Type", @"Host" ];
-    CGFloat  widths[]    = { 148.0, 131.0, 103.0 };
-    for (NSUInteger i = 0; i < [identifiers count]; i++) {
-        NSArray       *columns = [printersTableView tableColumns];
-        NSString      *ident   = [identifiers objectAtIndex:i];
-        NSTableColumn *col;
-        if (i < [columns count])
-            col = [columns objectAtIndex:i];
-        else {
-            col = [[NSTableColumn alloc] initWithIdentifier:ident];
-            [printersTableView addTableColumn:col];
-        }
-        [col setIdentifier:ident];
-        [col setWidth:widths[i]];
-        [col setMinWidth:widths[i]];
-        [col setMaxWidth:widths[i]];
-    }
-
-    NSRect frame = NSMakeRect(8.0, 7.0, 406.0, 127.0);
-    /* The table of the .gorm has no scroll view. */
-    NSView       *superview  = [printersTableView superview];
-    NSScrollView *scrollView = [[NSScrollView alloc] initWithFrame:frame];
-    [scrollView setHasVerticalScroller:YES];
-    [scrollView setHasHorizontalScroller:NO];
-    [scrollView setAutohidesScrollers:NO];
-    [scrollView setBorderType:NSBezelBorder];
-    [scrollView setAutoresizingMask:[printersTableView autoresizingMask]];
-    [printersTableView removeFromSuperview];
-    [printersTableView setFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
-    [printersTableView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    [scrollView setDocumentView:printersTableView];
-    [superview addSubview:scrollView];
+    PMSetupTable(printersTableView, @[ @"Name", @"Type", @"Host" ], widths,
+                 NSMakeRect(8.0, 7.0, 406.0, 127.0));
 }
 
 

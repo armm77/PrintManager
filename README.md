@@ -13,7 +13,10 @@ Controllers/
   PMLocalization              — Translation of the windows and the menu, state texts
   PMPrintersController        — Printers.gorm owner: printer list, toolbar, auto-refresh
   PMQueueController           — Queue.gorm owner: print job list, pause/resume/delete
-  PMPrinterFormController     — CreatePrinter.gorm + ModifyPrinter.gorm owner
+  PMPrinterFormController     — What Create and Modify share: popups, checks, saving
+  PMCreatePrinterController   — CreatePrinter.gorm owner
+  PMModifyPrinterController   — ModifyPrinter.gorm owner
+  PMTableSetup                — Columns and scroll view of the tables
 
 Managers/
   PMPrinterManager            — CUPS printer operations
@@ -22,12 +25,15 @@ Managers/
   PMAuditLogger               — Append-only operation log
   PMDiagnosticsManager        — Environment and CUPS diagnostics
   PMCUPSClient                — Direct access to CUPS through libcups
+  PMModelCatalog              — List of drivers: built-in, saved and from CUPS
   PMPrivilegedHelperClient    — Client proxy to printmanagerd over its Unix socket
   PMHelperConnection          — Unix-domain-socket transport + JSON framing
 
 Models/
   PMPrinter                   — Printer value object (NSCopying, isEqual:)
   PMPrintJob                  — Print job value object (NSCopying, isEqual:)
+  PMDeviceURI                 — Takes apart and puts together printer addresses
+  PMDriver                    — A driver of the list: key, make and name
   PMErrorDomain               — Centralized error domains and NS_ENUM codes
 
 Protocols/
@@ -131,8 +137,8 @@ git (tag `pre-legacy-removal`), not a build flag.
 | `PrintManager.gorm` | `PrintManagerController` |
 | `Printers.gorm` | `PMPrintersController` |
 | `Queue.gorm` | `PMQueueController` |
-| `CreatePrinter.gorm` | `PMPrinterFormController` |
-| `ModifyPrinter.gorm` | `PMPrinterFormController` |
+| `CreatePrinter.gorm` | `PMCreatePrinterController` |
+| `ModifyPrinter.gorm` | `PMModifyPrinterController` |
 
 ## Languages
 

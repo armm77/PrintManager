@@ -17,7 +17,8 @@ NS_ASSUME_NONNULL_BEGIN
 @class PMQueueManager;
 @class PMPrintersController;
 @class PMQueueController;
-@class PMPrinterFormController;
+@class PMCreatePrinterController;
+@class PMModifyPrinterController;
 @class PMSecurityManager;
 @class PMAuditLogger;
 @class PMDiagnosticsManager;
@@ -34,7 +35,8 @@ NS_ASSUME_NONNULL_BEGIN
  *   - Owns and injects dependencies into the three sub-controllers
  *
  * All printer-list, queue, and form logic has been moved to:
- *   PMPrintersController, PMQueueController, PMPrinterFormController.
+ *   PMPrintersController, PMQueueController, PMCreatePrinterController,
+ *   PMModifyPrinterController.
  */
 @interface PrintManagerController : NSObject
     <NSApplicationDelegate, NSWindowDelegate>
@@ -53,7 +55,8 @@ NS_ASSUME_NONNULL_BEGIN
     PMOperationCoordinator  *_operationCoordinator;
     PMPrintersController    *_printersController;
     PMQueueController       *_queueController;
-    PMPrinterFormController *_formController;
+    PMCreatePrinterController *_createController;
+    PMModifyPrinterController *_modifyController;
 
 }
 
@@ -82,6 +85,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (IBAction)showDiagnostics:(id)sender;
 
 /* ── Notification handlers (inter-controller routing) ────────────── */
+- (void)handleShowCreatePrinterWindow:(NSNotification *)notification;
 - (void)handleShowModifyPrinterWindow:(NSNotification *)notification;
 - (void)handleShowQueueForPrinter:(NSNotification *)notification;
 

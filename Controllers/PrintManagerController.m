@@ -13,7 +13,8 @@
 #import "PMLocalization.h"
 #import "PMPrintersController.h"
 #import "PMQueueController.h"
-#import "PMPrinterFormController.h"
+#import "PMCreatePrinterController.h"
+#import "PMModifyPrinterController.h"
 #import "../Managers/PMPrinterManager.h"
 #import "../Managers/PMQueueManager.h"
 #import "../Managers/PMSecurityManager.h"
@@ -66,10 +67,13 @@ typedef NS_ENUM(NSInteger, PMMenuTag) {
         [_queueController setQueueManager:_queueManager];
         [_queueController setOperationCoordinator:_operationCoordinator];
 
-        _formController = [[PMPrinterFormController alloc] init];
-        [_formController setPrinterManager:_printerManager];
-        [_formController setOperationCoordinator:_operationCoordinator];
-        [_formController setPrintersController:_printersController];
+        _createController = [[PMCreatePrinterController alloc] init];
+        _modifyController = [[PMModifyPrinterController alloc] init];
+        for (PMPrinterFormController *form in @[ _createController, _modifyController ]) {
+            [form setPrinterManager:_printerManager];
+            [form setOperationCoordinator:_operationCoordinator];
+            [form setPrintersController:_printersController];
+        }
 
         /* ── Manager delegates ────────────────────────────────────── */
         [_printerManager setDelegate:_printersController];
@@ -77,7 +81,7 @@ typedef NS_ENUM(NSInteger, PMMenuTag) {
 
         /* ── Inter-controller notifications ──────────────────────── */
         [[NSNotificationCenter defaultCenter]
-            addObserver:_formController
+            addObserver:self
                selector:@selector(handleShowCreatePrinterWindow:)
                    name:@"PMShowCreatePrinterWindow"
                  object:nil];
@@ -141,11 +145,16 @@ typedef NS_ENUM(NSInteger, PMMenuTag) {
    Notification handlers (inter-controller routing)
    ═══════════════════════════════════════════════════════════════════ */
 
+- (void)handleShowCreatePrinterWindow:(NSNotification *)notification
+{
+    [_createController showWindow];
+}
+
 - (void)handleShowModifyPrinterWindow:(NSNotification *)notification
 {
     PMPrinter *printer = [notification object];
     if (!printer) printer = [_printersController selectedPrinter];
-    [_formController showModifyWindowForPrinter:printer sender:self];
+    [_modifyController showPrinter:printer];
 }
 
 - (void)handleShowQueueForPrinter:(NSNotification *)notification

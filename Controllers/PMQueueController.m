@@ -11,6 +11,7 @@
 #import "PMQueueController.h"
 #import "PMOperationCoordinator.h"
 #import "PMLocalization.h"
+#import "PMTableSetup.h"
 #import "../Managers/PMQueueManager.h"
 #import "../Managers/PMCUPSClient.h"
 #import "../Models/PMPrinter.h"
@@ -49,76 +50,26 @@
     return self;
 }
 
-/* ── Window loading ───────────────────────────────────────────────── */
-
 - (BOOL)loadWindowIfNeeded
 {
     if (queueWindow) return YES;
-    NSArray *before = [NSApp windows];
-    BOOL ok = [NSBundle loadNibNamed:@"Queue" owner:self];
-    if (!ok) {
-        NSString *path = [[NSBundle mainBundle] pathForResource:@"Queue" ofType:@"gorm"];
-        if (path) {
-            NSDictionary *table = [NSDictionary dictionaryWithObject:self forKey:@"NSOwner"];
-            ok = [NSBundle loadNibFile:path externalNameTable:table withZone:NULL];
-        }
-    }
-    if (!queueWindow) {
-        for (NSWindow *w in [NSApp windows]) {
-            if (![before containsObject:w] &&
-                [[w title] rangeOfString:@"Queue" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                queueWindow = w;
-                break;
-            }
-        }
-    }
+    [NSBundle loadNibNamed:@"Queue" owner:self];
+    if (!queueWindow) return NO;
     PMLocalizeWindow(queueWindow);
     [self setupQueueTable];
-    return (queueWindow != nil);
+    return YES;
 }
 
 
 
 - (void)setupQueueTable
 {
-    [queueJobsTableView setDelegate:self];
+    const CGFloat widths[] = { 172.0, 102.0, 62.0, 53.0, 65.0, 49.0 };
     [queueJobsTableView setDataSource:self];
-    [queueJobsTableView setHeaderView:nil];
-    [queueJobsTableView setGridStyleMask:0];
-    [queueJobsTableView setIntercellSpacing:NSMakeSize(0, 0)];
-
-    NSArray *idents  = @[@"Name",@"Application",@"Owner",@"Pages",@"Size",@"Feed"];
-    CGFloat widths[] = { 172.0, 102.0, 62.0, 53.0, 65.0, 49.0 };
-    for (NSUInteger i = 0; i < [idents count]; i++) {
-        NSArray       *columns = [queueJobsTableView tableColumns];
-        NSString      *ident   = [idents objectAtIndex:i];
-        NSTableColumn *col;
-        if (i < [columns count])
-            col = [columns objectAtIndex:i];
-        else {
-            col = [[NSTableColumn alloc] initWithIdentifier:ident];
-            [queueJobsTableView addTableColumn:col];
-        }
-        [col setIdentifier:ident];
-        [col setWidth:widths[i]];
-        [col setMinWidth:widths[i]];
-        [col setMaxWidth:widths[i]];
-    }
-
-    NSRect frame = NSMakeRect(8, 8, 526, 121);
-    /* The table of the .gorm has no scroll view. */
-    NSView       *superview  = [queueJobsTableView superview];
-    NSScrollView *scrollView = [[NSScrollView alloc] initWithFrame:frame];
-    [scrollView setHasVerticalScroller:YES];
-    [scrollView setHasHorizontalScroller:NO];
-    [scrollView setAutohidesScrollers:NO];
-    [scrollView setBorderType:NSBezelBorder];
-    [scrollView setAutoresizingMask:[queueJobsTableView autoresizingMask]];
-    [queueJobsTableView removeFromSuperview];
-    [queueJobsTableView setFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
-    [queueJobsTableView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    [scrollView setDocumentView:queueJobsTableView];
-    [superview addSubview:scrollView];
+    [queueJobsTableView setDelegate:self];
+    PMSetupTable(queueJobsTableView,
+                 @[ @"Name", @"Application", @"Owner", @"Pages", @"Size", @"Feed" ],
+                 widths, NSMakeRect(8.0, 8.0, 526.0, 121.0));
 }
 
 
