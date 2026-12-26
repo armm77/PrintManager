@@ -38,10 +38,10 @@ PrintManager_PRINCIPAL_CLASS = NSApplication
 PrintManager_HEADER_FILES = \
     Controllers/PrintManagerController.h \
     Controllers/PMOperationCoordinator.h \
+    Controllers/PMLocalization.h \
     Controllers/PMPrintersController.h \
     Controllers/PMQueueController.h \
     Controllers/PMPrinterFormController.h \
-    Managers/PMWritableManager.h \
     Managers/PMPrinterManagerDelegate.h \
     Managers/PMQueueManagerDelegate.h \
     Managers/PMSecurityManager.h \
@@ -54,7 +54,6 @@ PrintManager_HEADER_FILES = \
     Managers/PMQueueManager.h \
     Models/PMPrinter.h \
     Models/PMPrintJob.h \
-    Models/PMDevice.h \
     Models/PMErrorDomain.h
 
 # ── Objective-C source files ───────────────────────────────────────────────────
@@ -62,6 +61,7 @@ PrintManager_OBJC_FILES = \
     PrintManager_main.m \
     Controllers/PrintManagerController.m \
     Controllers/PMOperationCoordinator.m \
+    Controllers/PMLocalization.m \
     Controllers/PMPrintersController.m \
     Controllers/PMQueueController.m \
     Controllers/PMPrinterFormController.m \
@@ -76,7 +76,6 @@ PrintManager_OBJC_FILES = \
     Models/PMPrinter.m \
     Models/PMPaperSize.m \
     Models/PMPrintJob.m \
-    Models/PMDevice.m \
     Models/PMErrorDomain.m
 
 # ── Resource files ─────────────────────────────────────────────────────────────
@@ -97,7 +96,7 @@ PrintManager_RESOURCE_FILES = \
     Resources/queue.tiff
 
 # ── Localized resource files ───────────────────────────────────────────────────
-PrintManager_LOCALIZED_RESOURCE_FILES = Localizable.strings
+PrintManager_LOCALIZED_RESOURCE_FILES = Localizable.strings Windows.strings
 PrintManager_LANGUAGES = English Spanish
 
 # ── gnustep-make rules ─────────────────────────────────────────────────────────
@@ -115,12 +114,9 @@ include $(GNUSTEP_MAKEFILES)/application.make
 #        ./Packaging/scripts/printmanager-verify-daemon.sh
 #   sudo ./Packaging/scripts/printmanager-rollback-daemon.sh   # emergency stop
 
-# ── test-security: validación completa del módulo de seguridad ─────
-# Ejecuta en orden:
-#   1. Validación de hardening del helper (args inválidos rechazados)
-#   2. Suite de regresión de 8 escenarios de operaciones reales
-# Uso: make test-security
-# Con helper en ruta alternativa: PRINTMANAGER_HELPER_PATH=/ruta make test-security
+# ── test-security ──────────────────────────────────────────────────────────────
+# Integration tests of printmanagerd, which must be running. Usage:
+#   make test-security
 .PHONY: test-security
 test-security:
 	@echo "=== PrintManager security test suite ==="

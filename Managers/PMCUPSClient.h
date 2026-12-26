@@ -11,7 +11,6 @@
 #import <Foundation/Foundation.h>
 #import "../Models/PMPrinter.h"
 #import "../Models/PMPrintJob.h"
-#import "../Models/PMDevice.h"
 #import "../Models/PMPaperSize.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -19,63 +18,18 @@ NS_ASSUME_NONNULL_BEGIN
 /**
  * PMCUPSClient
  *
- * Singleton that owns a persistent http_t connection to the local CUPS daemon
- * and exposes the libcups API to the rest of PrintManager.
+ * Singleton that gives the rest of PrintManager what the local CUPS knows, and
+ * the operations that any user can do on their jobs, with the public API of
+ * libcups. What needs root is done by printmanagerd.
  *
- * All read operations (getPrinters, getJobs, getDevices, getModels) are safe
- * to call from any thread.  They never block the main thread.
- *
- * Write operations (addModifyPrinter, deletePrinter, …) must be called from
- * a background thread, because cupsDoRequest blocks until cupsd responds.
- * (Privileged writes themselves run in the printmanagerd daemon; this client
- * is used for the unprivileged direct-API reads/operations.)
- *
- * The PPD/driver model list is cached in memory for PM_MODELS_CACHE_TTL_SECONDS
- * (default 300 s).  Call -invalidateModelsCache to force a fresh load.
- *
- * Connection lifecycle
- * ─────────────────────
- * The http_t is opened lazily on first use and kept open.  If cupsd closes the
- * connection (e.g. after a restart), -connection reconnects automatically.
- * All callers go through -connection — never cache the returned pointer.
+ * Every method waits for CUPS: call them from a background thread. Each one
+ * opens its own connection, so they can be called at the same time.
  */
 
-/* Cache TTL for the driver/model list.  Override at compile time if needed. */
-#ifndef PM_MODELS_CACHE_TTL_SECONDS
-# define PM_MODELS_CACHE_TTL_SECONDS 300
-#endif
 
 /* Forward-declare the opaque libcups http_t so we don't pull cups.h into every
  * file that imports this header. */
 typedef struct _http_s http_t;
-
-/* ── Callback block types ─────────────────────────────────────────── */
-
-/**
- * Called on the main thread each time a batch of PPD model entries arrives
- * during -loadModelsProgressively:completion:.
- * @param batch   Array of NSString — new entries since the last callback.
- * @param total   Cumulative count of entries received so far.
- */
-typedef void (^PMModelsProgressBlock)(NSArray<NSString *> *batch, NSUInteger total);
-
-/**
- * Called on the main thread when model loading finishes (success or failure).
- * @param models  Full sorted array of NSString model entries, or nil on error.
- * @param error   Non-nil only when loading failed entirely.
- * @param fromCache YES when the result was served from the in-memory cache.
- */
-typedef void (^PMModelsCompletionBlock)(NSArray<NSString *> * _Nullable models,
-                                        NSError * _Nullable error,
-                                        BOOL fromCache);
-
-/**
- * Called on the main thread when device discovery finishes.
- * @param devices   Array of PMDevice, or nil on error.
- * @param error     Non-nil on failure.
- */
-typedef void (^PMDevicesCompletionBlock)(NSArray<PMDevice *> * _Nullable devices,
-                                         NSError * _Nullable error);
 
 
 @interface PMCUPSClient : NSObject
@@ -87,20 +41,7 @@ typedef void (^PMDevicesCompletionBlock)(NSArray<PMDevice *> * _Nullable devices
 
 /* ── Connection ──────────────────────────────────────────────────── */
 
-/**
- * Returns the live http_t connection to the local CUPS daemon.
- * Reconnects automatically if the previous connection was lost.
- * Never cache the returned pointer — always call -connection.
- * Returns NULL if cupsd is not reachable.
- */
-- (nullable http_t *)connection;
-
-/** Closes and discards the current http_t.  The next call to -connection
- *  will open a fresh one.  Safe to call from any thread. */
-- (void)resetConnection;
-
-/** Opens a new per-call http_t connection. Caller must httpClose() when done.
- *  Use from background threads — the shared connection is not thread-safe. */
+/** Opens a connection. The caller must httpClose() it when done. */
 - (nullable http_t *)newConnection;
 
 /* ── Printers (synchronous — call from background thread) ─────────── */
@@ -123,83 +64,20 @@ typedef void (^PMDevicesCompletionBlock)(NSArray<PMDevice *> * _Nullable devices
 
 /* ── Devices (asynchronous) ──────────────────────────────────────── */
 
-/**
- * Starts device discovery via cupsGetDevices().
- * @p completion is called on the main thread when discovery finishes.
- * Only one discovery scan runs at a time; concurrent calls share the result.
- */
-- (void)loadDevicesWithCompletion:(PMDevicesCompletionBlock)completion;
-
 /* ── Driver / PPD models (asynchronous, cached) ───────────────────── */
 
-/**
- * Loads the PPD model list via cupsGetPPDs2().
- *
- * If a valid cached result exists it is returned immediately (fromCache=YES)
- * without hitting cupsd.  Otherwise the list streams in progressively:
- *   - @p progress is called on the main thread as batches arrive.
- *   - @p completion is called on the main thread when loading finishes.
- *
- * @p progress may be nil if the caller does not need incremental updates.
- * Safe to call from the main thread.
- */
-- (void)loadModelsProgressively:(nullable PMModelsProgressBlock)progress
-                     completion:(PMModelsCompletionBlock)completion;
-
-/**
- * Starts a silent background pre-fetch of the model list if the cache is
- * empty or stale.  No-op when a valid cache exists.  Useful to call after
- * the printer list loads successfully so the Create window opens instantly.
- */
-- (void)prefetchModelsIfNeeded;
-
-/** Synchronous PPD list fetch — blocks caller; call off the main thread.
- *  Used by PMModelCatalog background refresh to populate the disk cache. */
+/** The drivers that CUPS has, sorted. It may take it 30 s: see PMModelCatalog(). */
 - (nullable NSArray *)getPPDListWithError:(NSError * _Nullable * _Nullable)error;
 
-/** Discards the cached model list.  The next -loadModelsProgressively:
- *  call will re-query cupsd. */
-- (void)invalidateModelsCache;
+/* ── Paper sizes and options ─────────────────────────────────────── */
 
-/* ── IPP write helpers (synchronous — call from background thread) ── */
-/* These are used by PMPrinterManager and PMQueueManager internals.    */
-/* Controllers must never call these directly.                         */
-
-/**
- * Sends IPP_OP_CUPS_ADD_MODIFY_PRINTER to cupsd.
- * Requires an authenticated (root) connection — used by the printmanagerd
- * daemon, which runs as root.
- */
-
-/**
- * Sends IPP_OP_CUPS_DELETE_PRINTER.
- * Requires root.
- */
-- (BOOL)deletePrinterWithName:(NSString *)name
-                        error:(NSError **)error;
-
-/**
- * Sends IPP_OP_PAUSE_PRINTER or IPP_OP_RESUME_PRINTER.
- * Requires root.
- */
-- (BOOL)setPrinterName:(NSString *)name
-               paused:(BOOL)paused
-                error:(NSError **)error;
-
-/**
- * Sends IPP_OP_CUPS_ACCEPT_JOBS or IPP_OP_CUPS_REJECT_JOBS.
- * Requires root.
- */
-- (BOOL)setPrinterName:(NSString *)name
-        acceptingJobs:(BOOL)accepting
-                error:(NSError **)error;
-
-/**
- * Sends IPP_OP_CUPS_SET_DEFAULT.
- * Requires root.
- */
+/** The paper size a printer uses, as a PPD keyword. */
 - (nullable NSString *)getDefaultPaperSizeForPrinter:(NSString *)name
                                                error:(NSError **)error;
+
+/** The options that lpoptions sets for a printer, and that win over the
+ *  defaults of its PPD: those of the system file, then those of the user's. */
+- (NSDictionary *)savedOptionsForPrinter:(NSString *)name;
 
 /** Returns the list of paper sizes supported by the printer.
  *  Source priority:
@@ -211,19 +89,10 @@ typedef void (^PMDevicesCompletionBlock)(NSArray<PMDevice *> * _Nullable devices
                                error:(NSError **)error;
 
 /** Fetches paper sizes for a driver key (e.g. "drv:///sample.drv/laserjet.ppd")
- *  from the CUPS PPD catalog — used in Create mode before the printer exists. */
+ *  from the CUPS PPD catalog. */
 - (NSArray *)getPaperSizesForDriverKey:(NSString *)driverKey;
-- (NSArray *)getPaperSizesForInstalledDriverKey:(NSString *)driverKey;
-- (BOOL)setDefaultPrinterWithName:(NSString *)name
-                            error:(NSError **)error;
 
-/**
- * Sets printer-is-shared option via lpadmin IPP request.
- * Requires root.
- */
-- (BOOL)setPrinterName:(NSString *)name
-                shared:(BOOL)shared
-                 error:(NSError **)error;
+/* ── Printing and jobs ───────────────────────────────────────────── */
 
 /**
  * Submits a print job via cupsPrintFile2().
@@ -248,6 +117,6 @@ typedef void (^PMDevicesCompletionBlock)(NSArray<PMDevice *> * _Nullable devices
  */
 - (BOOL)setJobID:(NSInteger)jobID held:(BOOL)held error:(NSError **)error;
 
-NS_ASSUME_NONNULL_END
-
 @end
+
+NS_ASSUME_NONNULL_END

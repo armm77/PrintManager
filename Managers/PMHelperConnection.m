@@ -45,11 +45,11 @@ static NSError *PMHCError(NSInteger code, NSString *desc)
 
 + (NSError *)daemonNotRunningError
 {
-    return PMHCError(1,
-        @"printmanagerd is not running. Start it with:\n"
-        @"  systemctl start printmanagerd\n"
-        @"or check its status with:\n"
-        @"  systemctl status printmanagerd");
+    return PMHCError(1, [NSString stringWithFormat:
+        NSLocalizedString(@"printmanagerd is not running. Start it with:\n  %s\n"
+                          @"or check its status with:\n  %s",
+                          @"Service stopped"),
+        PM_START_COMMAND, PM_STATUS_COMMAND]);
 }
 
 /* ── Core send method ───────────────────────────────────────────── */
@@ -67,19 +67,6 @@ static NSError *PMHCError(NSInteger code, NSString *desc)
         [request setObject:printer forKey:@PMDaemonKeyPrinter];
     if ([params count] > 0)
         [request setObject:params forKey:@PMDaemonKeyParams];
-
-    return [self sendRequest:request error:error];
-}
-
-- (nullable NSDictionary *)sendAction:(NSString *)action
-                                  job:(NSString *)jobID
-                                error:(NSError **)error
-{
-    NSMutableDictionary *request = [NSMutableDictionary dictionary];
-    [request setObject:@PM_DAEMON_PROTOCOL_VERSION forKey:@PMDaemonKeyVersion];
-    [request setObject:action                       forKey:@PMDaemonKeyAction];
-    if ([jobID length] > 0)
-        [request setObject:jobID forKey:@PMDaemonKeyJob];
 
     return [self sendRequest:request error:error];
 }
@@ -118,7 +105,7 @@ static NSError *PMHCError(NSInteger code, NSString *desc)
     }
 
     /* Set send/recv timeout */
-    struct timeval tv = { .tv_sec = PM_DAEMON_RECV_TIMEOUT_SECS, .tv_usec = 0 };
+    struct timeval tv = { .tv_sec = PM_DAEMON_REPLY_TIMEOUT_SECS, .tv_usec = 0 };
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
@@ -164,9 +151,10 @@ static NSError *PMHCError(NSInteger code, NSString *desc)
             int e = errno;
             close(fd);
             if (e == EAGAIN || e == EWOULDBLOCK) {
-                if (error) *error = PMHCError(e,
-                    @"printmanagerd did not respond within the timeout. "
-                    @"The operation may still have completed — check CUPS status.");
+                if (error) *error = PMHCError(e, NSLocalizedString(
+                    @"printmanagerd did not respond in time. "
+                    @"The operation may have been completed: check the printer.",
+                    @"Service without reply"));
             } else {
                 if (error) *error = PMHCError(e,
                     [NSString stringWithFormat:@"recv() failed: %s", strerror(e)]);

@@ -1,0 +1,82 @@
+/* PrintManager. Copyright (C) 2020-2026 Andres Morales. GPL version 2 or later. */
+/* Texts of the windows and the menu (.gorm files). They have to fit where the
+ * English ones do. */
+/* Menu */
+"Info" = "Información";
+"Info Panel..." = "Acerca de...";
+"Help..." = "Ayuda...";
+"Printers" = "Impresoras";
+"Fax Modems" = "Módems de fax";
+"Security" = "Seguridad";
+"Security Setup" = "Seguridad";
+"Security Status" = "Estado";
+"Audit Log" = "Registro";
+"Show Audit Log" = "Ver registro";
+"Open Audit Log" = "Abrir registro";
+"Show Audit Log Folder" = "Ver carpeta del registro";
+"Clear Audit Log" = "Borrar registro";
+"Diagnostics..." = "Diagnóstico...";
+"Edit" = "Edición";
+"Cut" = "Cortar";
+"Copy" = "Copiar";
+"Paste" = "Pegar";
+"Select All" = "Seleccionar todo";
+"Windows" = "Ventanas";
+"Arrange In Front" = "Traer al frente";
+"Miniaturize Window" = "Miniaturizar ventana";
+"Close Window" = "Cerrar ventana";
+"Hide" = "Ocultar";
+"Quit" = "Salir";
+"by Andres Morales" = "por Andres Morales";
+"Release 0.0.1" = "Versión 0.0.1";
+
+/* Printers and queue */
+"Queue" = "Cola";
+"Create" = "Crear";
+"Modify" = "Modificar";
+"Test" = "Probar";
+"Pause" = "Pausa";
+"Continue" = "Continuar";
+"Delete" = "Eliminar";
+"Name" = "Nombre";
+"Type" = "Tipo";
+"Host" = "Equipo";
+"Note:" = "Nota:";
+"Name:" = "Nombre:";
+"Type:" = "Tipo:";
+"Status:" = "Estado:";
+"Printer Queue" = "Cola de impresión";
+"Application" = "Aplicación";
+"Owner" = "Usuario";
+"Pages" = "Págs.";
+"Size" = "Tamaño";
+"Feed" = "Papel";
+
+/* Create and Modify */
+"Create Printer" = "Crear impresora";
+"General" = "General";
+"Connection" = "Conexión";
+"Driver" = "Controlador";
+"Driver & Paper" = "Controlador y papel";
+"Driver Options" = "Opciones del controlador";
+"State" = "Estado";
+"Locked" = "Bloqueado";
+"Description:" = "Descripción:";
+"Location:" = "Ubicación:";
+"Protocol:" = "Protocolo:";
+"Host:" = "Equipo:";
+"Port:" = "Pto.:";
+"Device URI:" = "Dirección:";
+"Queue URI:" = "Cola:";
+"Make:" = "Marca:";
+"Model:" = "Modelo:";
+"Paper Size:" = "Papel:";
+"Resolution:" = "Resolución:";
+"Two-Sided:" = "Dos caras:";
+"Media Source:" = "Bandeja:";
+"Enabled" = "Activa";
+"Accepting Jobs" = "Acepta trabajos";
+"Shared" = "Compartida";
+"Default" = "Predet.";
+"Cancel" = "Cancelar";
+"OK" = "Aceptar";

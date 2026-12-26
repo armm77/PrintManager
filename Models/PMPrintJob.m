@@ -9,7 +9,6 @@
 */
 
 #import "PMPrintJob.h"
-#import "PMMemory.h"
 
 @implementation PMPrintJob
 
@@ -41,22 +40,6 @@
 - (NSUInteger)hash
 {
     return [_jobID hash];
-}
-
-- (void)dealloc
-{
-#if !__has_feature(objc_arc)
-    [_jobID           release];
-    [_printerName     release];
-    [_owner           release];
-    [_title           release];
-    [_status          release];
-    [_applicationName release];
-    [_pages           release];
-    [_feed            release];
-    [_submittedAt     release];
-    [super dealloc];
-#endif
 }
 
 @end

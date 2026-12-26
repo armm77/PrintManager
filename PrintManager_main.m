@@ -10,7 +10,6 @@
 
 #import <AppKit/AppKit.h>
 #import "Controllers/PrintManagerController.h"
-#import "Models/PMMemory.h"
 
 int main(int argc, const char **argv)
 {
@@ -25,7 +24,6 @@ int main(int argc, const char **argv)
         }
 
         [app run];
-        PM_RELEASE(controller);
     }
     return 0;
 }

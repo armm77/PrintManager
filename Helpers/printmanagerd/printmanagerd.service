@@ -46,9 +46,9 @@ LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
 # ── Enable one at a time, AFTER testing on Debian 13 + Fedora 43 ──────
-# These can interact badly with the GNUstep/libobjc2 runtime or with the
-# current test-page design, so verify the daemon still starts and that
-# create / set-paper-size / print-test-page all work before committing.
+# These can interact badly with the GNUstep/libobjc2 runtime, so verify the
+# daemon still starts and that create / modify / set-paper-size all work
+# before committing.
 #
 # CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
 #   The daemon runs as root but only needs CAP_CHOWN (to set the socket

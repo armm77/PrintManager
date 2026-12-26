@@ -1,0 +1,47 @@
+#!/bin/sh
+#
+# Copyright (C) 2026 Andres Morales
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 2 of the License, or
+# (at your option) any later version.
+
+# FreeBSD's counterpart of printmanagerd.service. It is installed as
+# /usr/local/etc/rc.d/printmanagerd.
+
+# PROVIDE: printmanagerd
+# REQUIRE: cupsd
+# KEYWORD: shutdown
+#
+# Add these lines to /etc/rc.conf to start it with the system:
+#
+# cupsd_enable="YES"
+# printmanagerd_enable="YES"
+
+. /etc/rc.subr
+
+name="printmanagerd"
+desc="PrintManager privilege daemon"
+rcvar="printmanagerd_enable"
+
+load_rc_config $name
+
+: ${printmanagerd_enable:="NO"}
+
+# printmanagerd stays in the foreground: daemon(8) puts it in the background,
+# starts it again if it fails and sends what it prints to syslog.
+pidfile="/var/run/${name}.pid"
+printmanagerd_bin="/usr/local/libexec/PrintManager/${name}"
+command="/usr/sbin/daemon"
+command_args="-f -r -R 5 -P ${pidfile} -T ${name} -t ${name} ${printmanagerd_bin}"
+start_precmd="printmanagerd_check"
+
+printmanagerd_check()
+{
+	if [ ! -x "${printmanagerd_bin}" ]; then
+		err 1 "${printmanagerd_bin} is not installed"
+	fi
+}
+
+run_rc_command "$1"

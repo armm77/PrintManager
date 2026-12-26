@@ -16,19 +16,15 @@ NS_ASSUME_NONNULL_BEGIN
  * PMSecurityManager
  *
  * Reports on the app's authorisation state for printer administration.
- * Privileged operations run in the printmanagerd daemon (single backend);
- * this class no longer selects or probes sudo/pkexec/helper modes.
+ * Privileged operations run in the printmanagerd daemon.
  */
 @interface PMSecurityManager : NSObject
-
-/** Always YES: the daemon is the privileged write backend. */
-- (BOOL)writeOperationsEnabled;
 
 /** YES if the current user belongs to the 'lpadmin' group (CUPS admin),
  *  i.e. is allowed to talk to the daemon's socket. */
 - (BOOL)currentUserIsAdministrator;
 
-/** YES if writes are enabled AND the current user is an administrator. */
+/** YES if the current user can create, modify and delete printers. */
 - (BOOL)currentUserCanAdministerPrinters;
 
 /** Human-readable summary of the current security/authorisation state

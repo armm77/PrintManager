@@ -19,6 +19,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *deviceURI;
 @property (nonatomic, copy) NSString *location;
 @property (nonatomic, copy) NSString *printerDescription;
+/** Make and model, as its driver says. */
+@property (nonatomic, copy, nullable) NSString *makeAndModel;
 @property (nonatomic, copy) NSString *state;
 @property (nonatomic, copy) NSString *stateMessage;
 @property (nonatomic, copy) NSString *paperSize;

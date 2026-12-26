@@ -10,20 +10,30 @@
 
 #import "PMQueueController.h"
 #import "PMOperationCoordinator.h"
+#import "PMLocalization.h"
 #import "../Managers/PMQueueManager.h"
 #import "../Managers/PMCUPSClient.h"
 #import "../Models/PMPrinter.h"
 #import "../Models/PMPrintJob.h"
-#import "../Models/PMMemory.h"
 
-/* Auto-refresh interval while the queue window is visible and has active jobs. */
+/* Auto-refresh interval while the queue window is visible. */
 #define PM_QUEUE_REFRESH_INTERVAL 8.0
+
+@interface PMQueueController ()
+- (void)setupQueueTable;
+- (void)updateQueueWindowForPrinter:(nullable PMPrinter *)printer
+                              jobs:(NSArray *)jobs
+                             error:(nullable NSError *)error;
+- (void)_selectJobWithID:(nullable NSString *)jobID;
+@end
 
 @implementation PMQueueController
 {
     PMPrinter *_currentPrinter;
     NSTimer   *_refreshTimer;
     BOOL       _isRefreshing;  /* guard against concurrent GCD refreshes */
+    BOOL       _refreshAgain;  /* asked for while one was in flight */
+    BOOL       _errorShown;    /* since the last refresh that worked */
 }
 
 @synthesize queueManager         = _queueManager;
@@ -62,100 +72,55 @@
             }
         }
     }
+    PMLocalizeWindow(queueWindow);
+    [self setupQueueTable];
     return (queueWindow != nil);
 }
 
-- (void)resolveQueueJobsTableViewIfNeeded
+
+
+- (void)setupQueueTable
 {
-    if (queueJobsTableView && [queueJobsTableView isKindOfClass:[NSTableView class]]) return;
-    if (queueWindow) {
-        NSTableView *found = [self findTableViewInView:[queueWindow contentView]];
-        if (found) { queueJobsTableView = found; return; }
-    }
-    for (NSWindow *w in [NSApp windows]) {
-        NSTableView *found = [self findTableViewInView:[w contentView]];
-        if (found) { queueJobsTableView = found; return; }
-    }
-}
+    [queueJobsTableView setDelegate:self];
+    [queueJobsTableView setDataSource:self];
+    [queueJobsTableView setHeaderView:nil];
+    [queueJobsTableView setGridStyleMask:0];
+    [queueJobsTableView setIntercellSpacing:NSMakeSize(0, 0)];
 
-- (NSTableView *)findTableViewInView:(NSView *)view
-{
-    if ([view isKindOfClass:[NSTableView class]]) return (NSTableView *)view;
-    for (NSView *sub in [view subviews]) {
-        NSTableView *found = [self findTableViewInView:sub];
-        if (found) return found;
-    }
-    return nil;
-}
-
-/* ── Table setup ─────────────────────────────────────────────────── */
-
-- (void)ensureQueueTableColumnsIfNeeded
-{
-    if (!queueJobsTableView || ![queueJobsTableView isKindOfClass:[NSTableView class]]) return;
-    if ([queueJobsTableView respondsToSelector:@selector(setHeaderView:)])
-        [queueJobsTableView setHeaderView:nil];
-    if ([queueJobsTableView respondsToSelector:@selector(setGridStyleMask:)])
-        [queueJobsTableView setGridStyleMask:0];
-    if ([queueJobsTableView respondsToSelector:@selector(setIntercellSpacing:)])
-        [queueJobsTableView setIntercellSpacing:NSMakeSize(0,0)];
-
-    if ([[queueJobsTableView tableColumns] count] == 0) {
-        NSArray *idents = @[@"Name",@"Application",@"Owner",@"Pages",@"Size",@"Feed"];
-        for (NSString *ident in idents) {
-            NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:ident];
-            [queueJobsTableView addTableColumn:col];
-#if !__has_feature(objc_arc)
-            [col release];
-#endif
-        }
-    }
-
-    NSArray *columns = [queueJobsTableView tableColumns];
     NSArray *idents  = @[@"Name",@"Application",@"Owner",@"Pages",@"Size",@"Feed"];
     CGFloat widths[] = { 172.0, 102.0, 62.0, 53.0, 65.0, 49.0 };
-    NSUInteger max   = MIN([columns count], (NSUInteger)6);
-    for (NSUInteger i = 0; i < max; i++) {
-        NSTableColumn *col = [columns objectAtIndex:i];
-        NSString *ident    = [idents objectAtIndex:i];
+    for (NSUInteger i = 0; i < [idents count]; i++) {
+        NSArray       *columns = [queueJobsTableView tableColumns];
+        NSString      *ident   = [idents objectAtIndex:i];
+        NSTableColumn *col;
+        if (i < [columns count])
+            col = [columns objectAtIndex:i];
+        else {
+            col = [[NSTableColumn alloc] initWithIdentifier:ident];
+            [queueJobsTableView addTableColumn:col];
+        }
         [col setIdentifier:ident];
-        [col setWidth:widths[i]]; [col setMinWidth:widths[i]]; [col setMaxWidth:widths[i]];
-        if ([col headerCell]) [[col headerCell] setStringValue:ident];
+        [col setWidth:widths[i]];
+        [col setMinWidth:widths[i]];
+        [col setMaxWidth:widths[i]];
     }
+
+    NSRect frame = NSMakeRect(8, 8, 526, 121);
+    /* The table of the .gorm has no scroll view. */
+    NSView       *superview  = [queueJobsTableView superview];
+    NSScrollView *scrollView = [[NSScrollView alloc] initWithFrame:frame];
+    [scrollView setHasVerticalScroller:YES];
+    [scrollView setHasHorizontalScroller:NO];
+    [scrollView setAutohidesScrollers:NO];
+    [scrollView setBorderType:NSBezelBorder];
+    [scrollView setAutoresizingMask:[queueJobsTableView autoresizingMask]];
+    [queueJobsTableView removeFromSuperview];
+    [queueJobsTableView setFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+    [queueJobsTableView setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [scrollView setDocumentView:queueJobsTableView];
+    [superview addSubview:scrollView];
 }
 
-- (void)ensureQueueTableFrameAndScrollViewIfNeeded
-{
-    if (!queueJobsTableView || ![queueJobsTableView isKindOfClass:[NSTableView class]]) return;
-    NSRect frame = NSMakeRect(8,8,526,121);
-    NSScrollView *sv = nil;
-    NSView *ancestor = [queueJobsTableView superview];
-    while (ancestor) {
-        if ([ancestor isKindOfClass:[NSScrollView class]]) { sv = (NSScrollView *)ancestor; break; }
-        ancestor = [ancestor superview];
-    }
-    if (sv) {
-        [sv setFrame:frame]; [sv setHasVerticalScroller:YES]; [sv setHasHorizontalScroller:NO];
-        [sv setAutohidesScrollers:NO]; [sv setBorderType:NSBezelBorder];
-        [queueJobsTableView setFrame:NSMakeRect(0,0,frame.size.width,frame.size.height)];
-        return;
-    }
-    NSView *sup = [queueJobsTableView superview];
-    if (!sup) return;
-    NSScrollView *rsv = [[NSScrollView alloc] initWithFrame:frame];
-    [rsv setHasVerticalScroller:YES]; [rsv setHasHorizontalScroller:NO];
-    [rsv setAutohidesScrollers:NO]; [rsv setBorderType:NSBezelBorder];
-    [rsv setAutoresizingMask:[queueJobsTableView autoresizingMask]];
-    PM_RETAIN(queueJobsTableView);
-    [queueJobsTableView removeFromSuperview];
-    [queueJobsTableView setFrame:NSMakeRect(0,0,frame.size.width,frame.size.height)];
-    [queueJobsTableView setAutoresizingMask:NSViewWidthSizable|NSViewHeightSizable];
-    [rsv setDocumentView:queueJobsTableView];
-    [sup addSubview:rsv];
-#if !__has_feature(objc_arc)
-    [rsv release];
-#endif
-}
 
 /* ── Size formatting ─────────────────────────────────────────────── */
 
@@ -168,13 +133,6 @@
 }
 
 /* ── Window display ───────────────────────────────────────────────── */
-
-- (IBAction)showQueue:(id)sender
-{
-    PMPrinter *printer = nil;
-    if ([sender isKindOfClass:[PMPrinter class]]) printer = (PMPrinter *)sender;
-    [self showQueueForPrinter:printer];
-}
 
 
 - (void)showQueueForPrinter:(PMPrinter *)printer
@@ -189,9 +147,13 @@
                                      title:NSLocalizedString(@"Queue", @"Queue window title")];
         return;
     }
+    /* The jobs on show may be another printer's. */
+    [_printJobs removeAllObjects];
+    _errorShown = NO;
+    [self updateQueueWindowForPrinter:_currentPrinter jobs:_printJobs error:nil];
     [queueWindow makeKeyAndOrderFront:self];
     [self refreshQueue:nil];
-    /* Timer starts only after first refresh — see refreshQueue: timer logic */
+    [self startRefreshTimer];
 }
 
 - (void)windowWillClose:(NSNotification *)notification
@@ -222,7 +184,10 @@
 
 - (void)timerRefreshQueue:(NSTimer *)timer
 {
-    if (!queueWindow || ![queueWindow isVisible]) return;
+    if (![queueWindow isVisible]) {
+        [self stopRefreshTimer];
+        return;
+    }
     [self refreshQueue:nil];
 }
 
@@ -234,54 +199,69 @@
      * Without this, rapid timer fires accumulate GCD blocks that
      * all call dispatch_async(main_queue) simultaneously, flooding
      * the RunLoop with performers and corrupting UI state. */
-    if (_isRefreshing) return;
+    if (_isRefreshing) {
+        _refreshAgain = YES;
+        return;
+    }
     _isRefreshing = YES;
 
-    /* Copy + retain printerName for MRR safety — the block outlives this
-     * stack frame.  Under ARC the compiler handles this automatically. */
-#if __has_feature(objc_arc)
     NSString *capturedName = [_currentPrinter name];
-#else
-    NSString *capturedName = [[_currentPrinter name] copy];
-#endif
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *error = nil;
-        /* Use PMCUPSClient directly to avoid PMQueueManager calling the
-         * delegate from this background thread — all UI updates must happen
-         * on the main thread via the dispatch_async(main_queue) below. */
+
         NSArray *jobs = [[PMCUPSClient sharedClient]
                          getJobsForPrinter:capturedName error:&error];
-#if !__has_feature(objc_arc)
-        [capturedName release];
-#endif
 
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_isRefreshing = NO;
 
+            /* These jobs may be old, or of the printer shown before. */
+            if (self->_refreshAgain) {
+                self->_refreshAgain = NO;
+                [self refreshQueue:nil];
+                return;
+            }
+
+            if (!jobs) {
+                /* The list stays, as the jobs are still there, and the error
+                 * is told once, not every time the timer fires. */
+                if (self->_errorShown) return;
+                self->_errorShown = YES;
+                [self updateQueueWindowForPrinter:self->_currentPrinter
+                                             jobs:self->_printJobs
+                                            error:error];
+                return;
+            }
+            self->_errorShown = NO;
+
+            /* Keep the selection on its job, not on its row: Delete acts on
+             * the selected one. */
+            NSString *selected = [[self selectedQueueJob] jobID];
             [self->_printJobs removeAllObjects];
-            if (jobs) [self->_printJobs addObjectsFromArray:jobs];
+            [self->_printJobs addObjectsFromArray:jobs];
             [self applyRememberedQueueJobStates];
             [self updateQueueWindowForPrinter:self->_currentPrinter
                                          jobs:self->_printJobs
-                                        error:error];
-
-            /* Keep timer running only when there are active jobs */
-            BOOL hasActiveJobs = NO;
-            for (PMPrintJob *job in self->_printJobs) {
-                NSString *st = [[job status] lowercaseString];
-                if ([st isEqualToString:@"pending"] ||
-                    [st isEqualToString:@"processing"] ||
-                    [st isEqualToString:@"held"]) {
-                    hasActiveJobs = YES; break;
-                }
-            }
-            if (hasActiveJobs && !self->_refreshTimer)
-                [self startRefreshTimer];
-            else if (!hasActiveJobs && self->_refreshTimer)
-                [self stopRefreshTimer];
+                                        error:nil];
+            [self _selectJobWithID:selected];
         });
     });
+}
+
+- (void)_selectJobWithID:(nullable NSString *)jobID
+{
+    if (![queueJobsTableView isKindOfClass:[NSTableView class]]) return;
+    if ([_printJobs count] == 0) {
+        [queueJobsTableView deselectAll:nil];
+        return;
+    }
+    NSUInteger row = 0;
+    for (NSUInteger i = 0; i < [_printJobs count]; i++)
+        if ([[[_printJobs objectAtIndex:i] jobID] isEqualToString:jobID]) row = i;
+    [queueJobsTableView selectRowIndexes:[NSIndexSet indexSetWithIndex:row]
+                    byExtendingSelection:NO];
+    [self updateQueueButtonsForSelectedJob];
 }
 
 - (void)updateQueueWindowForPrinter:(PMPrinter *)printer
@@ -289,34 +269,36 @@
                              error:(NSError *)error
 {
     /* printer == nil means we are showing jobs for ALL printers. */
-    NSString *name  = nil;
-    NSString *state = nil;
+    NSString *name = nil;
+    NSString *type = nil;
+    NSString *note = @"";
 
     if (printer) {
-        name  = ([printer displayName] ? [printer displayName] : [printer name]);
-        state = ([printer stateMessage] ? [printer stateMessage] : [printer state]);
+        name = ([printer displayName] ? [printer displayName] : [printer name]);
+        type = [printer makeAndModel];
+        /* CUPS gives the name as the description of those without one. */
+        NSMutableArray *notes = [NSMutableArray array];
+        if ([[printer printerDescription] length]
+            && ![[printer printerDescription] isEqualToString:[printer name]])
+            [notes addObject:[printer printerDescription]];
+        if ([[printer location] length]) [notes addObject:[printer location]];
+        note = [notes componentsJoinedByString:@" - "];
     } else {
-        name  = NSLocalizedString(@"All Printers", @"Queue all printers title");
-        state = NSLocalizedString(@"CUPS Printer", @"Queue all printers type");
+        name = NSLocalizedString(@"All Printers", @"Queue all printers title");
+        type = NSLocalizedString(@"CUPS Printer", @"Queue all printers type");
     }
 
     if (queueWindow)
         [queueWindow setTitle:[NSString stringWithFormat:
             NSLocalizedString(@"Printer Queue - %@", @"Queue window title"), name]];
     if (queuePrinterNameTextField) [queuePrinterNameTextField setStringValue:(name  ? name  : @"")];
-    if (queueTypeTextField)        [queueTypeTextField        setStringValue:(state ? state : @"")];
+    if (queueTypeTextField)        [queueTypeTextField        setStringValue:(type  ? type  : @"")];
+    if (queueNoteTextField)        [queueNoteTextField        setStringValue:note];
 
-    [self resolveQueueJobsTableViewIfNeeded];
-    if (queueJobsTableView && [queueJobsTableView isKindOfClass:[NSTableView class]]) {
-        [self ensureQueueTableColumnsIfNeeded];
-        [self ensureQueueTableFrameAndScrollViewIfNeeded];
-        [queueJobsTableView setDelegate:self];
-        [queueJobsTableView setDataSource:self];
-        [queueJobsTableView reloadData];
-        if ([_printJobs count] > 0 && [queueJobsTableView selectedRow] < 0)
-            [queueJobsTableView selectRowIndexes:[NSIndexSet indexSetWithIndex:0]
-                             byExtendingSelection:NO];
-    }
+    [queueJobsTableView reloadData];
+    if ([_printJobs count] > 0 && [queueJobsTableView selectedRow] < 0)
+        [queueJobsTableView selectRowIndexes:[NSIndexSet indexSetWithIndex:0]
+                        byExtendingSelection:NO];
 
     [self updateQueueButtonsForSelectedJob];
 
@@ -406,56 +388,6 @@
 
 /* ── Button images ───────────────────────────────────────────────── */
 
-- (NSString *)findResourceImageNamed:(NSString *)name inDirectory:(NSString *)dir
-{
-    NSBundle *b = [NSBundle mainBundle];
-    for (NSString *ext in @[@"tiff",@"png",@"jpg"]) {
-        NSString *path = [b pathForResource:name ofType:ext inDirectory:dir];
-        if (path) return path;
-    }
-    NSString *rp = [[b resourcePath] stringByAppendingPathComponent:dir];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    BOOL isDir = NO;
-    if (![fm fileExistsAtPath:rp isDirectory:&isDir] || !isDir) return nil;
-    NSArray *entries = [fm contentsOfDirectoryAtPath:rp error:nil];
-    for (NSString *entry in entries) {
-        NSString *le = [entry lowercaseString];
-        if ([le isEqualToString:[[name stringByAppendingString:@".tiff"] lowercaseString]] ||
-            [le isEqualToString:[[name stringByAppendingString:@".tif"]  lowercaseString]])
-            return [rp stringByAppendingPathComponent:entry];
-    }
-    return nil;
-}
-
-- (NSImage *)queueButtonImageNamed:(NSString *)name
-{
-    if ([name length] == 0) return nil;
-    NSMutableArray *cands = [NSMutableArray arrayWithObject:name];
-    if ([name isEqualToString:@"continue"])
-        [cands addObjectsFromArray:@[@"continueD",@"resume",@"resumeD",@"play",@"start"]];
-    else if ([name isEqualToString:@"pause"])
-        [cands addObjectsFromArray:@[@"pauseD",@"hold",@"holdD"]];
-    else if ([name isEqualToString:@"delete"])
-        [cands addObjectsFromArray:@[@"deleteD",@"remove",@"stop"]];
-    NSArray *dirs = @[@"",@"Queue.gorm",@"Resources",@"Resources/Queue.gorm"];
-    for (NSString *cand in cands) {
-        for (NSString *dir in dirs) {
-            NSString *path = [self findResourceImageNamed:cand inDirectory:dir];
-            if (path) {
-                NSImage *img = [[NSImage alloc] initWithContentsOfFile:path];
-                if (img) {
-                    if ([img respondsToSelector:@selector(setName:)])
-                        [img setName:[NSString stringWithFormat:@"PMQueueBtn_%@", name]];
-                    return img;
-                }
-            }
-        }
-    }
-    NSImage *img = [NSImage imageNamed:name];
-    if (!img) img = [NSImage imageNamed:[name stringByAppendingString:@".tiff"]];
-    return img;
-}
-
 - (void)updateQueueButtonsForSelectedJob
 {
     PMPrintJob *job = [self selectedQueueJob];
@@ -472,7 +404,7 @@
             ? NSLocalizedString(@"Continue", @"Continue queue job button")
             : NSLocalizedString(@"Pause",    @"Pause queue job button");
         NSString *imageName = paused ? @"continue" : @"pause";
-        NSImage  *img       = [self queueButtonImageNamed:imageName];
+        NSImage  *img       = [NSImage imageNamed:imageName];
 
         /* GNUstep NSButton can cache the alternate image independently of
          * the normal image.  After multiple hold/resume cycles the button
@@ -484,15 +416,11 @@
         [queuePauseButton setImagePosition:NSImageAbove];
         [queuePauseButton setNeedsDisplay:YES];
     }
-    if (queueContinueButton) {
-        [queueContinueButton setEnabled:(canManage && paused)];
-        if ([queueContinueButton respondsToSelector:@selector(setHidden:)])
-            [queueContinueButton setHidden:YES];
-    }
+
     if (queueDeleteButton) {
         [queueDeleteButton setEnabled:canManage];
         [queueDeleteButton setTitle:NSLocalizedString(@"Delete", @"Delete queue job button")];
-        [queueDeleteButton setImage:[self queueButtonImageNamed:@"delete"]];
+        [queueDeleteButton setImage:[NSImage imageNamed:@"delete"]];
         [queueDeleteButton setImagePosition:NSImageAbove];
     }
     if (queueStatusTextField) {
@@ -502,98 +430,55 @@
         else if (paused)
             [queueStatusTextField setStringValue:NSLocalizedString(@"Printing is paused",
                                                                    @"Selected print job paused status")];
-        else {
-            NSString *status = [job status];
-            if ([status length] == 0 || [status isEqualToString:@"queued"])
-                status = NSLocalizedString(@"Printing", @"Selected print job printing status");
-            [queueStatusTextField setStringValue:status];
-        }
+        else
+            [queueStatusTextField setStringValue:PMJobStatusText([job status])];
     }
 }
-
-/* ── IBActions ───────────────────────────────────────────────────── */
 
 - (IBAction)toggleQueueJobPause:(id)sender
 {
-    if ([self isQueueJobPaused:[self selectedQueueJob]])
-        [self continueQueueJob:sender];
-    else
-        [self pauseQueueJob:sender];
-}
-
-- (IBAction)pauseQueueJob:(id)sender
-{
     PMPrintJob *job = [self selectedQueueJob];
-    if (!job) {
-        [_operationCoordinator showMessage:
-            NSLocalizedString(@"There are no queued jobs to hold.", @"No queued jobs hold message")
-                                     title:NSLocalizedString(@"Hold Job", @"Hold job title")];
-        return;
-    }
+    if (!job) return;
+    BOOL      hold   = ![self isQueueJobPaused:job];
     NSString *target = [self queueCommandTargetForJob:job];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *error = nil;
-        BOOL ok = [self->_queueManager holdJobWithID:target error:&error];
+        BOOL ok = hold ? [self->_queueManager holdJobWithID:target error:&error]
+                       : [self->_queueManager resumeJobWithID:target error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!ok) {
                 [self->_operationCoordinator
                     showOperationResultWithSuccessMessage:nil error:error
-                                                    title:NSLocalizedString(@"Hold Job",
-                                                                            @"Hold job title")];
+                        title:hold ? NSLocalizedString(@"Hold Job", @"Hold job title")
+                                   : NSLocalizedString(@"Resume Job", @"Resume job title")];
                 return;
             }
-            [self setQueueJob:job paused:YES];
-            if (self->queueJobsTableView) [self->queueJobsTableView reloadData];
+            [self setQueueJob:job paused:hold];
+            [self->queueJobsTableView reloadData];
             [self updateQueueButtonsForSelectedJob];
         });
     });
 }
 
-- (IBAction)continueQueueJob:(id)sender
-{
-    PMPrintJob *job = [self selectedQueueJob];
-    if (!job) {
-        [_operationCoordinator showMessage:
-            NSLocalizedString(@"There are no queued jobs to resume.",
-                              @"No queued jobs resume message")
-                                     title:NSLocalizedString(@"Resume Job", @"Resume job title")];
-        return;
-    }
-    NSString *target = [self queueCommandTargetForJob:job];
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSError *error = nil;
-        BOOL ok = [self->_queueManager resumeJobWithID:target error:&error];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!ok) {
-                [self->_operationCoordinator
-                    showOperationResultWithSuccessMessage:nil error:error
-                                                    title:NSLocalizedString(@"Resume Job",
-                                                                            @"Resume job title")];
-                return;
-            }
-            [self setQueueJob:job paused:NO];
-            if (self->queueJobsTableView) [self->queueJobsTableView reloadData];
-            [self updateQueueButtonsForSelectedJob];
-        });
-    });
-}
+
 
 - (IBAction)deleteQueueJob:(id)sender
 {
     PMPrintJob *job = [self selectedQueueJob];
     if (!job) return;
     NSString *target = [self queueCommandTargetForJob:job];
-    NSError *error = nil;
-    BOOL ok = [_queueManager deleteJobWithID:target error:&error];
-    if (!ok) {
-        [_operationCoordinator
-            showOperationResultWithSuccessMessage:nil error:error
-                                            title:NSLocalizedString(@"Delete Job",
-                                                                    @"Delete job title")];
-        return;
-    }
-    if ([target length] > 0) [_heldQueueJobTargets removeObject:target];
-    [self refreshQueue:nil];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSError *error = nil;
+        BOOL ok = [self->_queueManager deleteJobWithID:target error:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (ok)
+                [self->_heldQueueJobTargets removeObject:target];
+            else
+                [self->_operationCoordinator
+                    showOperationResultWithSuccessMessage:nil error:error
+                        title:NSLocalizedString(@"Delete Job", @"Delete job title")];
+        });
+    });
 }
 
 /* ── NSTableViewDataSource ───────────────────────────────────────── */
@@ -615,7 +500,8 @@
     if ([ident isEqualToString:@"Owner"])       return ([job owner] ?: @"");
     if ([ident isEqualToString:@"Pages"])       return ([job pages] ?: @"-");
     if ([ident isEqualToString:@"Size"])        return [self formattedSizeForBytes:[job sizeBytes]];
-    if ([ident isEqualToString:@"Feed"])        return ([job feed] ?: @"");
+    if ([ident isEqualToString:@"Feed"])
+        return NSLocalizedStringFromTable([job feed] ?: @"", @"Windows", nil);
     return @"";
 }
 
@@ -629,25 +515,12 @@
 /* ── PMQueueManagerDelegate ──────────────────────────────────────── */
 
 - (void)queueManager:(PMQueueManager *)manager
-    didUpdateJobs:(NSArray *)jobs
-      forPrinter:(NSString *)printerName
-            error:(NSError *)error
-{
-    [_printJobs removeAllObjects];
-    if (jobs) [_printJobs addObjectsFromArray:jobs];
-    [self applyRememberedQueueJobStates];
-    [self updateQueueWindowForPrinter:_currentPrinter jobs:_printJobs error:error];
-}
-
-- (void)queueManager:(PMQueueManager *)manager
   didCompleteOperation:(NSString *)operation
                  jobID:(NSString *)jobID
              succeeded:(BOOL)succeeded
                  error:(NSError *)error
 {
-    if (!succeeded)
-        [_operationCoordinator showOperationResultWithSuccessMessage:nil
-                                                               error:error title:operation];
+    /* The action that started the operation has already shown any error. */
     [self refreshQueue:nil];
 }
 
@@ -656,12 +529,6 @@
 - (void)dealloc
 {
     [self stopRefreshTimer];
-#if !__has_feature(objc_arc)
-    [_printJobs           release];
-    [_heldQueueJobTargets release];
-    [_currentPrinter      release];
-    [super dealloc];
-#endif
 }
 
 @end

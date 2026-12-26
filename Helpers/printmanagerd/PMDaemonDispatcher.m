@@ -18,6 +18,7 @@
 
 #import "PMDaemonDispatcher.h"
 #import "PMDaemonProtocol.h"
+#import "PMDaemonValidation.h"
 
 #include <cups/cups.h>
 #include <cups/ipp.h>
@@ -27,9 +28,17 @@
 #include <stdlib.h>
 #include <syslog.h>
 #include <unistd.h>
-#include <fcntl.h>
+#include <errno.h>
 
 /* ── Shared IPP helpers (mirrors PrintManagerHelper.m) ────────────── */
+
+/* Gives up on a cupsd that does not answer: requests are served one by one,
+ * so waiting for ever would block everyone else's. */
+static int PDCUPSTimeout(http_t *http, void *context)
+{
+    (void)http; (void)context;
+    return 0;
+}
 
 static http_t *PDOpenCUPS(void)
 {
@@ -39,6 +48,8 @@ static http_t *PDOpenCUPS(void)
     if (!http)
         syslog(LOG_ERR, "printmanagerd: cannot connect to cupsd: %s",
                cupsLastErrorString());
+    else
+        httpSetTimeout(http, PM_DAEMON_CUPS_TIMEOUT_SECS, PDCUPSTimeout, NULL);
     return http;
 }
 
@@ -111,22 +122,27 @@ static NSString *PDTokenKey(NSString *token)
 /* Read /etc/cups/lpoptions into ordered mutable dest dicts:
  *   { "name": NSString, "default": NSNumber(BOOL), "opts": NSMutableArray }
  * Lines that are neither Dest nor Default are returned in *passthrough so
- * nothing the file already contained is silently dropped. */
+ * nothing the file already contained is silently dropped.
+ *
+ * Returns nil, with errno set, if the file exists but cannot be read whole:
+ * writing it back then would lose the options of every printer. */
 static NSMutableArray *PDParseLpoptions(NSMutableArray *passthrough)
 {
     NSMutableArray *dests = [NSMutableArray array];
 
-    FILE *fp = fopen("/etc/cups/lpoptions", "r");
-    if (!fp) return dests;                  /* no file yet → empty model */
+    FILE *fp = fopen(PM_CUPS_CONFDIR "/lpoptions", "r");
+    if (!fp) return errno == ENOENT ? dests : nil;    /* no file yet → empty */
     fseek(fp, 0, SEEK_END);
     long sz = ftell(fp);
     rewind(fp);
-    if (sz <= 0 || sz > (4 * 1024 * 1024)) { fclose(fp); return dests; }
+    if (sz == 0) { fclose(fp); return dests; }
+    if (sz < 0 || sz > (4 * 1024 * 1024)) { fclose(fp); errno = EFBIG; return nil; }
     char *buf = (char *)malloc((size_t)sz + 1);
-    if (!buf) { fclose(fp); return dests; }
+    if (!buf) { fclose(fp); errno = ENOMEM; return nil; }
     size_t n = fread(buf, 1, (size_t)sz, fp);
     buf[n] = '\0';
     fclose(fp);
+    if (n != (size_t)sz) { free(buf); errno = EIO; return nil; }
 
     /* Decode losslessly: UTF-8, falling back to Latin-1 (which never fails)
      * so any existing bytes survive the round-trip instead of clobbering. */
@@ -136,7 +152,7 @@ static NSMutableArray *PDParseLpoptions(NSMutableArray *passthrough)
         text = [[NSString alloc] initWithBytes:buf length:n
                                       encoding:NSISOLatin1StringEncoding];
     free(buf);
-    if (!text) return dests;
+    if (!text) { errno = EILSEQ; return nil; }
 
     for (NSString *raw in [text componentsSeparatedByString:@"\n"]) {
         NSString *line = [raw stringByTrimmingCharactersInSet:
@@ -170,8 +186,9 @@ static NSMutableDictionary *PDFindDest(NSArray *dests, NSString *name)
 }
 
 /* Serialise the model and write it atomically (temp + fsync + rename),
- * mode 0644, matching what CUPS clients expect to read. */
-static void PDWriteLpoptions(NSArray *dests, NSArray *passthrough)
+ * mode 0644, matching what CUPS clients expect to read.
+ * Returns NO, with errno set, if it could not. */
+static BOOL PDWriteLpoptions(NSArray *dests, NSArray *passthrough)
 {
     NSMutableString *out = [NSMutableString string];
     for (NSDictionary *d in dests) {
@@ -184,33 +201,61 @@ static void PDWriteLpoptions(NSArray *dests, NSArray *passthrough)
     for (NSString *line in passthrough)
         [out appendFormat:@"%@\n", line];
 
-    char tmp[] = "/etc/cups/.lpoptions_XXXXXX";
+    char tmp[] = PM_CUPS_CONFDIR "/.lpoptions_XXXXXX";
     int tfd = mkstemp(tmp);
-    if (tfd < 0) return;
-    fchmod(tfd, 0644);
+    if (tfd < 0) return NO;
 
     const char *bytes = [out UTF8String];
     size_t total = strlen(bytes), written = 0;
-    BOOL ok = YES;
-    while (written < total) {
+    BOOL ok = (fchmod(tfd, 0644) == 0);
+    while (ok && written < total) {
         ssize_t w = write(tfd, bytes + written, total - written);
-        if (w <= 0) { ok = NO; break; }
-        written += (size_t)w;
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) ok = NO;
+        else        written += (size_t)w;
     }
-    if (ok) fsync(tfd);             /* durability before the rename */
+    if (ok) ok = (fsync(tfd) == 0);     /* durability before the rename */
+    int e = errno;
     close(tfd);
 
-    if (ok) rename(tmp, "/etc/cups/lpoptions");
-    else    unlink(tmp);
+    if (ok) {
+        ok = (rename(tmp, PM_CUPS_CONFDIR "/lpoptions") == 0);
+        e  = errno;
+    }
+    if (!ok) {
+        unlink(tmp);
+        errno = e;
+    }
+    return ok;
 }
 
-/* Upsert one option (option != nil → "key=value") or switch the default
- * (option == nil) for printerName. Drop-in replacement — same signature
- * and same two call sites as before. */
-static void PDWriteLoptionsLine(NSString *printerName, NSString *option)
+/* Forget a deleted printer, with its "name/instance" destinations. Otherwise
+ * a new printer with the same name would inherit its options. */
+static BOOL PDRemoveLpoptions(NSString *printerName)
 {
     NSMutableArray *passthrough = [NSMutableArray array];
     NSMutableArray *dests       = PDParseLpoptions(passthrough);
+    if (!dests) return NO;
+
+    NSString       *instances = [printerName stringByAppendingString:@"/"];
+    NSMutableArray *kept      = [NSMutableArray array];
+    for (NSDictionary *d in dests) {
+        NSString *name = [d objectForKey:@"name"];
+        if (![name isEqualToString:printerName] && ![name hasPrefix:instances])
+            [kept addObject:d];
+    }
+    if ([kept count] == [dests count]) return YES;
+    return PDWriteLpoptions(kept, passthrough);
+}
+
+/* Upsert one option (option != nil → "key=value") or switch the default
+ * (option == nil) for printerName. Returns NO, with errno set, if the file
+ * could not be read or written. */
+static BOOL PDWriteLoptionsLine(NSString *printerName, NSString *option)
+{
+    NSMutableArray *passthrough = [NSMutableArray array];
+    NSMutableArray *dests       = PDParseLpoptions(passthrough);
+    if (!dests) return NO;
 
     if (option) {
         /* Mode A — set/replace one option on this destination. */
@@ -248,7 +293,7 @@ static void PDWriteLoptionsLine(NSString *printerName, NSString *option)
             [d setObject:@(d == target) forKey:@"default"];
     }
 
-    PDWriteLpoptions(dests, passthrough);
+    return PDWriteLpoptions(dests, passthrough);
 }
 
 /* ── Response builders ─────────────────────────────────────────── */
@@ -278,7 +323,39 @@ static NSDictionary *PDIPPError(ipp_status_t st)
     return PDErrorResponse(msg, (int)st);
 }
 
-/* ── PPD option validation (Phase 2) ───────────────────────────── *
+/* CUPS has made the change, but the lpoptions file has not been updated. */
+static NSDictionary *PDLpoptionsError(void)
+{
+    int e = errno;
+    syslog(LOG_ERR, "printmanagerd: cannot update %s: %s",
+           PM_CUPS_CONFDIR "/lpoptions", strerror(e));
+    return PDErrorResponse([NSString stringWithFormat:
+        @"CUPS made the change, but %s could not be updated: %s",
+        PM_CUPS_CONFDIR "/lpoptions", strerror(e)], 0);
+}
+
+/* nil if the printer exists. CUPS-Add-Modify-Printer creates the printers it
+ * does not find, so whoever only wants to change one has to ask first. */
+static NSDictionary *PDPrinterMissing(http_t *http, NSString *printer)
+{
+    ipp_t *req = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI,
+                 "printer-uri", NULL, [PDPrinterURI(printer) UTF8String]);
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME,
+                 "requesting-user-name", NULL, "root");
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD,
+                 "requested-attributes", NULL, "printer-name");
+    ipp_t *resp         = cupsDoRequest(http, req, "/");
+    ipp_status_t status = cupsLastError();
+    ippDelete(resp);
+    if (status <= IPP_STATUS_OK_EVENTS_COMPLETE) return nil;
+    if (status == IPP_STATUS_ERROR_NOT_FOUND)
+        return PDErrorResponse([NSString stringWithFormat:
+            @"The printer '%@' does not exist.", printer], (int)status);
+    return PDIPPError(status);
+}
+
+/* ── PPD option validation ───────────────────────────── *
  * A safe PPD option/choice keyword: 1–64 chars drawn from the PPD-legal
  * set [A-Za-z0-9._/+-] and beginning with a letter or digit. This both
  * rejects anything cupsd would refuse and guarantees the token can be
@@ -301,7 +378,7 @@ static BOOL PDValidOptionToken(NSString *s)
            (c0 >= '0' && c0 <= '9');
 }
 
-/* ── PPD option parser (Phase 1) ───────────────────────────────── *
+/* ── PPD option parser ───────────────────────────────── *
  * Walk the PPD text and extract every user-selectable option group, i.e.
  * each block delimited by:
  *     *OpenUI *<Keyword>/<Translated Label>: PickOne|PickMany|Boolean
@@ -400,6 +477,132 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
     return options;
 }
 
+/* The text of a printer's PPD, or nil if it has none. A PPD may be in UTF-8
+ * or in an 8-bit encoding; *encoding tells which, to write it back alike. */
+static NSString *PDReadPPD(NSString *printer, NSStringEncoding *encoding)
+{
+    NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithFormat:
+        @PM_CUPS_CONFDIR "/ppd/%@.ppd", printer]];
+    if ([data length] == 0) return nil;
+    NSStringEncoding enc = NSUTF8StringEncoding;
+    NSString *text = [[NSString alloc] initWithData:data encoding:enc];
+    if (!text) {
+        enc  = NSISOLatin1StringEncoding;
+        text = [[NSString alloc] initWithData:data encoding:enc];
+    }
+    if (encoding) *encoding = enc;
+    return text;
+}
+
+/* Replace the choice of every "*Default<Keyword>:" line that `choices` names,
+ * leaving the rest of the PPD as it is. The keywords found go into `done`. */
+static NSString *PDPPDWithDefaults(NSString *ppd, NSDictionary *choices,
+                                   NSMutableSet *done)
+{
+    NSUInteger      prefix = [@"*Default" length];
+    NSMutableArray *lines  = [NSMutableArray arrayWithArray:
+                              [ppd componentsSeparatedByString:@"\n"]];
+    for (NSUInteger i = 0; i < [lines count]; i++) {
+        NSString *line = [lines objectAtIndex:i];
+        if (![line hasPrefix:@"*Default"]) continue;
+        NSRange colon = [line rangeOfString:@":"];
+        if (colon.location == NSNotFound) continue;
+        NSString *key = PDTrim([line substringWithRange:
+            NSMakeRange(prefix, colon.location - prefix)]);
+        NSString *choice = [choices objectForKey:key];
+        if (!choice) continue;
+        [lines replaceObjectAtIndex:i withObject:[NSString stringWithFormat:
+            @"*Default%@: %@%@", key, choice,
+            [line hasSuffix:@"\r"] ? @"\r" : @""]];
+        [done addObject:key];
+    }
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+/* Make `options` (PPD keyword → choice) the defaults of a printer. Returns nil
+ * if all went well, or the error response.
+ *
+ * cupsd ignores the options sent as attributes when the printer has a PPD:
+ * they have to be changed in the PPD, which is sent back whole, as lpadmin
+ * does. Without a PPD they are sent as "<name>-default" attributes. */
+static NSDictionary *PDSetDefaults(http_t *http, NSString *printer,
+                                   NSDictionary *options)
+{
+    ipp_t *request = ippNewRequest(IPP_OP_CUPS_ADD_MODIFY_PRINTER);
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI,
+                 "printer-uri", NULL, [PDPrinterURI(printer) UTF8String]);
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_NAME,
+                 "requesting-user-name", NULL, "root");
+
+    NSStringEncoding enc = NSUTF8StringEncoding;
+    NSString *ppd = PDReadPPD(printer, &enc);
+    if (!ppd) {
+        for (NSString *k in options) {
+            NSString *name = [k isEqualToString:@"PageSize"] ? @"media" : k;
+            ippAddString(request, IPP_TAG_PRINTER, IPP_TAG_KEYWORD,
+                         [[name stringByAppendingString:@"-default"] UTF8String],
+                         NULL, [[options objectForKey:k] UTF8String]);
+        }
+        ippDelete(cupsDoRequest(http, request, "/admin/"));
+        ipp_status_t st = cupsLastError();
+        return st > IPP_STATUS_OK_EVENTS_COMPLETE ? PDIPPError(st) : nil;
+    }
+
+    /* Only what the driver offers. */
+    NSArray *offered = PDParsePPDOptions(ppd);
+    for (NSString *k in options) {
+        NSString *v = [options objectForKey:k];
+        BOOL found = NO;
+        for (NSDictionary *opt in offered)
+            if ([[opt objectForKey:@"keyword"] isEqualToString:k])
+                for (NSDictionary *choice in [opt objectForKey:@"choices"])
+                    if ([[choice objectForKey:@"keyword"] isEqualToString:v])
+                        found = YES;
+        if (!found) {
+            ippDelete(request);
+            return PDErrorResponse([NSString stringWithFormat:
+                @"The driver of '%@' does not offer %@=%@.", printer, k, v], 0);
+        }
+    }
+
+    /* The page size has four defaults, which must agree. */
+    NSMutableDictionary *choices = [NSMutableDictionary dictionaryWithDictionary:options];
+    NSString *page = [options objectForKey:@"PageSize"];
+    if (page)
+        for (NSString *k in @[ @"PageRegion", @"ImageableArea", @"PaperDimension" ])
+            [choices setObject:page forKey:k];
+
+    NSMutableSet *done    = [NSMutableSet set];
+    NSString     *changed = PDPPDWithDefaults(ppd, choices, done);
+    for (NSString *k in options)
+        if (![done containsObject:k]) {
+            ippDelete(request);
+            return PDErrorResponse([NSString stringWithFormat:
+                @"The driver of '%@' has no default for %@.", printer, k], 0);
+        }
+    if ([changed isEqualToString:ppd]) {
+        ippDelete(request);
+        return nil;                             /* they already were */
+    }
+
+    NSData *data = [changed dataUsingEncoding:enc];
+    FILE   *tmp  = tmpfile();                   /* it has no name to attack */
+    if (!data || !tmp
+        || fwrite([data bytes], 1, [data length], tmp) != [data length]
+        || fflush(tmp) != 0) {
+        int e = errno;
+        if (tmp) fclose(tmp);
+        ippDelete(request);
+        return PDErrorResponse([NSString stringWithFormat:
+            @"Cannot prepare the new PPD: %s", strerror(e)], 0);
+    }
+    lseek(fileno(tmp), 0, SEEK_SET);
+    ippDelete(cupsDoIORequest(http, request, "/admin/", fileno(tmp), -1));
+    ipp_status_t status = cupsLastError();
+    fclose(tmp);
+    return status > IPP_STATUS_OK_EVENTS_COMPLETE ? PDIPPError(status) : nil;
+}
+
 /* ── PMDaemonDispatcher ─────────────────────────────────────────── */
 
 @implementation PMDaemonDispatcher
@@ -407,9 +610,15 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
 - (NSDictionary *)dispatchRequest:(NSDictionary *)req
                         callerUID:(uid_t)callerUID
 {
+    NSString *invalid = nil;
+    if (!PMDaemonValidateRequest(req, &invalid)) {
+        syslog(LOG_WARNING, "printmanagerd: rejected request from uid=%d: %s",
+               (int)callerUID, [invalid UTF8String] ?: "invalid request");
+        return PDErrorResponse(invalid ?: @"Invalid request", 0);
+    }
+
     NSString *action  = PDTrim([req objectForKey:@PMDaemonKeyAction]);
     NSString *printer = PDTrim([req objectForKey:@PMDaemonKeyPrinter]);
-    NSString *job     = PDTrim([req objectForKey:@PMDaemonKeyJob]);
     NSDictionary *params = [req objectForKey:@PMDaemonKeyParams];
     if (![params isKindOfClass:[NSDictionary class]]) params = @{};
 
@@ -437,8 +646,36 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
         if ([action isEqualToString:@PMDaemonActionCreatePrinter] && [uri length] == 0)
             return PDErrorResponse(@"'uri' is required for create-printer", 0);
 
+        /* PPD option defaults: a dict of option keyword → choice keyword
+         * ("Resolution"→"600dpi", "Duplex"→"DuplexNoTumble"). Checked before
+         * anything is changed, as they also go into the lpoptions file. */
+        NSMutableDictionary *options = [NSMutableDictionary dictionary];
+        NSDictionary *optDict = [params objectForKey:@PMDaemonParamOptions];
+        if ([optDict isKindOfClass:[NSDictionary class]]) {
+            for (id rawKey in optDict) {
+                id rawVal = [optDict objectForKey:rawKey];
+                if (![rawKey isKindOfClass:[NSString class]] ||
+                    ![rawVal isKindOfClass:[NSString class]])
+                    return PDErrorResponse(
+                        @"Each option key and value must be a string", 0);
+                NSString *k = PDTrim(rawKey);
+                NSString *v = PDTrim(rawVal);
+                if (!PDValidOptionToken(k) || !PDValidOptionToken(v))
+                    return PDErrorResponse(
+                        [NSString stringWithFormat:
+                         @"Invalid PPD option token: '%@'='%@'", k, v], 0);
+                [options setObject:v forKey:k];
+            }
+        }
+
         http_t *http = PDOpenCUPS();
         if (!http) return PDErrorResponse(@"Cannot connect to cupsd", 0);
+
+        BOOL modifying = [action isEqualToString:@PMDaemonActionModifyPrinter];
+        if (modifying) {
+            NSDictionary *missing = PDPrinterMissing(http, printer);
+            if (missing) { httpClose(http); return missing; }
+        }
 
         ipp_t *request = ippNewRequest(IPP_OP_CUPS_ADD_MODIFY_PRINTER);
         ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI,
@@ -464,62 +701,39 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
             }
         }
 
-        if ([loc  length] > 0)
+        /* An empty text, sent on purpose, clears the one the printer had. */
+        if ([loc  length] > 0 ||
+            (modifying && [params objectForKey:@PMDaemonParamLocation]))
             ippAddString(request, IPP_TAG_PRINTER, IPP_TAG_TEXT,
                          "printer-location", NULL, [loc UTF8String]);
-        if ([desc length] > 0)
+        if ([desc length] > 0 ||
+            (modifying && [params objectForKey:@PMDaemonParamDescription]))
             ippAddString(request, IPP_TAG_PRINTER, IPP_TAG_TEXT,
                          "printer-info", NULL, [desc UTF8String]);
-
-        /* Phase 2: apply arbitrary PPD option defaults. The "options" param
-         * is a dict of PPD option keyword → choice keyword (e.g.
-         * "Resolution"→"600dpi", "Duplex"→"DuplexNoTumble"). Each rides this
-         * same CUPS-Add-Modify-Printer request as an IPP_TAG_KEYWORD printer
-         * attribute; cupsd maps it to *Default<Keyword> in the printer's PPD,
-         * exactly as `lpadmin -o KEY=VALUE` does. Tokens are validated so the
-         * pairs can also be round-tripped into /etc/cups/lpoptions safely. */
-        NSDictionary *optDict = [params objectForKey:@"options"];
-        NSMutableArray *appliedOpts = [NSMutableArray array];
-        if ([optDict isKindOfClass:[NSDictionary class]]) {
-            for (id rawKey in optDict) {
-                id rawVal = [optDict objectForKey:rawKey];
-                if (![rawKey isKindOfClass:[NSString class]] ||
-                    ![rawVal isKindOfClass:[NSString class]]) {
-                    ippDelete(request); httpClose(http);
-                    return PDErrorResponse(
-                        @"Each option key and value must be a string", 0);
-                }
-                NSString *k = PDTrim(rawKey);
-                NSString *v = PDTrim(rawVal);
-                if (!PDValidOptionToken(k) || !PDValidOptionToken(v)) {
-                    ippDelete(request); httpClose(http);
-                    return PDErrorResponse(
-                        [NSString stringWithFormat:
-                         @"Invalid PPD option token: '%@'='%@'", k, v], 0);
-                }
-                ippAddString(request, IPP_TAG_PRINTER, IPP_TAG_KEYWORD,
-                             [k UTF8String], NULL, [v UTF8String]);
-                [appliedOpts addObject:
-                    [NSString stringWithFormat:@"%@=%@", k, v]];
-            }
-        }
 
         ipp_t *resp         = cupsDoRequest(http, request, "/admin/");
         ipp_status_t status = ippGetStatusCode(resp);
         ippDelete(resp);
+        if (status > IPP_STATUS_OK_EVENTS_COMPLETE) {
+            httpClose(http);
+            return PDIPPError(status);
+        }
+
+        /* The options go last, into the PPD of the driver just chosen. */
+        NSDictionary *failed = [options count] > 0
+            ? PDSetDefaults(http, printer, options) : nil;
         httpClose(http);
+        if (failed) return failed;
 
-        if (status > IPP_STATUS_OK_EVENTS_COMPLETE) return PDIPPError(status);
-
-        /* Mirror set-paper-size: persist each applied option into
-         * /etc/cups/lpoptions so the app reads it back immediately, without
-         * waiting for cupsd to propagate the new PPD default. */
-        for (NSString *opt in appliedOpts)
-            PDWriteLoptionsLine(printer, opt);
+        /* Also in lpoptions, whose options win over those of the PPD. */
+        for (NSString *k in options)
+            if (!PDWriteLoptionsLine(printer, [NSString stringWithFormat:
+                    @"%@=%@", k, [options objectForKey:k]]))
+                return PDLpoptionsError();
 
         syslog(LOG_INFO, "printmanagerd: %s printer=%s uid=%d options=%lu",
                [action UTF8String], [printer UTF8String],
-               (int)callerUID, (unsigned long)[appliedOpts count]);
+               (int)callerUID, (unsigned long)[options count]);
         return PDOKResponse();
     }
 
@@ -532,7 +746,7 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
         int rc = PDSimpleIPP(http, IPP_OP_CUPS_DELETE_PRINTER, PDPrinterURI(printer));
         httpClose(http);
         if (rc) return PDIPPError((ipp_status_t)rc);
-        return PDOKResponse();
+        return PDRemoveLpoptions(printer) ? PDOKResponse() : PDLpoptionsError();
     }
 
     /* ── pause-printer / resume-printer / accept-jobs / reject-jobs */
@@ -568,6 +782,8 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
 
         http_t *http = PDOpenCUPS();
         if (!http) return PDErrorResponse(@"Cannot connect to cupsd", 0);
+        NSDictionary *missing = PDPrinterMissing(http, printer);
+        if (missing) { httpClose(http); return missing; }
 
         ipp_t *request = ippNewRequest(IPP_OP_CUPS_ADD_MODIFY_PRINTER);
         ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI,
@@ -595,25 +811,16 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
         http_t *http = PDOpenCUPS();
         if (!http) return PDErrorResponse(@"Cannot connect to cupsd", 0);
 
-        ipp_t *request = ippNewRequest(IPP_OP_CUPS_ADD_MODIFY_PRINTER);
-        ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI,
-                     "printer-uri", NULL, [PDPrinterURI(printer) UTF8String]);
-        ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_NAME,
-                     "requesting-user-name", NULL, "root");
-        ippAddString(request, IPP_TAG_PRINTER, IPP_TAG_KEYWORD,
-                     "media", NULL, [media UTF8String]);
-
-        ipp_t *resp         = cupsDoRequest(http, request, "/admin/");
-        ipp_status_t status = ippGetStatusCode(resp);
-        ippDelete(resp);
+        NSDictionary *failed = PDPrinterMissing(http, printer);
+        if (!failed)
+            failed = PDSetDefaults(http, printer, @{ @"PageSize": media });
         httpClose(http);
+        if (failed) return failed;
 
-        if (status > IPP_STATUS_OK_EVENTS_COMPLETE) return PDIPPError(status);
-        /* Update lpoptions immediately so app can read it without waiting
-         * for cupsd to propagate the change to cupsGetDests2. */
-        PDWriteLoptionsLine(printer,
-            [NSString stringWithFormat:@"media=%@", media]);
-        return PDOKResponse();
+        /* Also in lpoptions, whose options win over those of the PPD. */
+        return PDWriteLoptionsLine(printer,
+                   [NSString stringWithFormat:@"media=%@", media])
+            ? PDOKResponse() : PDLpoptionsError();
     }
 
     /* ── set-default ───────────────────────────────────────────── */
@@ -626,8 +833,8 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
         httpClose(http);
         if (rc) return PDIPPError((ipp_status_t)rc);
         /* Immediately reflect in lpoptions */
-        PDWriteLoptionsLine(printer, nil);
-        return PDOKResponse();
+        return PDWriteLoptionsLine(printer, nil)
+            ? PDOKResponse() : PDLpoptionsError();
     }
 
     /* ── read-ppd ──────────────────────────────────────────────── */
@@ -636,19 +843,15 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
             return PDErrorResponse(@"'printer' is required", 0);
 
         NSString *ppdPath = [NSString stringWithFormat:
-            @"/etc/cups/ppd/%@.ppd", printer];
+            @PM_CUPS_CONFDIR "/ppd/%@.ppd", printer];
 
         /* Read PPD as plain text — avoids ppdOpenFile/ppdFindAttr/ppdClose
          * which are deprecated since CUPS 1.6 and break -Wdeprecated-declarations.
          * PPD keyword lines have the form:  *Key: "Value"  or  *Key: Value */
-        NSError *readErr = nil;
-        NSString *ppdContent = [NSString stringWithContentsOfFile:ppdPath
-                                                         encoding:NSUTF8StringEncoding
-                                                            error:&readErr];
+        NSString *ppdContent = PDReadPPD(printer, NULL);
         if (![ppdContent length]) {
-            return PDErrorResponse(
-                [NSString stringWithFormat:@"PPD not found or unreadable: %@ (%@)",
-                 ppdPath, [readErr localizedDescription] ?: @"unknown error"], 0);
+            return PDErrorResponse([NSString stringWithFormat:
+                @"PPD not found or unreadable: %@", ppdPath], 0);
         }
 
         NSString *keysParam = PDTrim([params objectForKey:@PMDaemonParamKeys]);
@@ -682,7 +885,7 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
         syslog(LOG_INFO, "printmanagerd: read-ppd printer=%s keys=%lu",
                [printer UTF8String], (unsigned long)[ppdData count]);
 
-        /* Phase 1: when the caller requests the special key "options",
+        /* When the caller requests the special key "options",
          * attach the full PPD option set parsed from the *OpenUI groups.
          * Gated so the lightweight 4-key diagnostics call skips the parse. */
         if ([wantedKeys containsObject:@"options"]) {
@@ -693,126 +896,6 @@ static NSArray *PDParsePPDOptions(NSString *ppdContent)
         }
 
         return PDOKResponseWithData(ppdData);
-    }
-
-    /* ── print-test-page ───────────────────────────────────────── */
-    if ([action isEqualToString:@PMDaemonActionPrintTestPage]) {
-        if ([printer length] == 0)
-            return PDErrorResponse(@"'printer' is required", 0);
-        NSString *file = PDTrim([params objectForKey:@PMDaemonParamFile]);
-        if ([file length] == 0)
-            return PDErrorResponse(@"'file' path is required for print-test-page", 0);
-
-        /* Resolve '..' and symlinks, then confirm the result is inside an
-         * allowed location. Resolving BEFORE the allow-list check means a
-         * symlink planted in /tmp cannot point the print outside it. */
-        NSString *canonical = [[file stringByStandardizingPath]
-                                  stringByResolvingSymlinksInPath];
-        NSArray *allowed = @[ @"/tmp/printmanager-test-page",
-                              @"/var/tmp/printmanager-test-page",
-                              @"/usr/share/cups/data",
-                              @"/usr/local/share/cups/data" ];
-        BOOL pathOK = NO;
-        for (NSString *p in allowed) {
-            if ([canonical isEqualToString:p]) { pathOK = YES; break; }
-            NSString *dir = [p hasSuffix:@"/"] ? p : [p stringByAppendingString:@"/"];
-            if ([canonical hasPrefix:dir]) { pathOK = YES; break; }
-        }
-        if (!pathOK)
-            return PDErrorResponse(@"Test page path is outside allowed locations.", 0);
-
-        /* Open WITHOUT following a final-component symlink and confirm a
-         * regular file — this closes the check->use race in world-writable
-         * /tmp. We stream the bytes from our own fd, so cupsd never receives
-         * the path and cannot re-open (re-follow) it. (Hardlink-to-secret is
-         * blocked by the kernel's fs.protected_hardlinks, on by default on
-         * Debian 13 / Fedora 43.) */
-        int fd = open([canonical fileSystemRepresentation],
-                      O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0)
-            return PDErrorResponse(
-                @"Cannot open test page (missing, or path is a symlink)", 0);
-        struct stat stbuf;
-        if (fstat(fd, &stbuf) != 0 || !S_ISREG(stbuf.st_mode)) {
-            close(fd);
-            return PDErrorResponse(@"Test page is not a regular file", 0);
-        }
-
-        http_t *http = PDOpenCUPS();
-        if (!http) { close(fd); return PDErrorResponse(@"Cannot connect to cupsd", 0); }
-
-        int jobID = cupsCreateJob(http, [printer UTF8String],
-                                  "PrintManager Test Page", 0, NULL);
-        if (jobID <= 0) {
-            ipp_status_t e = cupsLastError();
-            close(fd); httpClose(http);
-            return PDIPPError(e);
-        }
-
-        /* CUPS_FORMAT_AUTO lets cupsd sniff the document type. */
-        if (cupsStartDocument(http, [printer UTF8String], jobID, "test-page",
-                              CUPS_FORMAT_AUTO, 1) != HTTP_STATUS_CONTINUE) {
-            close(fd); httpClose(http);
-            return PDErrorResponse(@"cupsd rejected the test-page document", 0);
-        }
-
-        char rbuf[8192];
-        ssize_t rn;
-        BOOL streamOK = YES;
-        while ((rn = read(fd, rbuf, sizeof(rbuf))) > 0) {
-            if (cupsWriteRequestData(http, rbuf, (size_t)rn) != HTTP_STATUS_CONTINUE) {
-                streamOK = NO;
-                break;
-            }
-        }
-        if (rn < 0) streamOK = NO;      /* read error */
-        close(fd);
-
-        ipp_status_t fin = cupsFinishDocument(http, [printer UTF8String]);
-        httpClose(http);
-
-        if (!streamOK)
-            return PDErrorResponse(@"Failed streaming test page to CUPS", 0);
-        if (fin > IPP_STATUS_OK_EVENTS_COMPLETE)
-            return PDIPPError(fin);
-        return PDOKResponseWithData(@{ @"job_id": @(jobID) });
-    }
-
-    /* ── delete-job / hold-job / resume-job ────────────────────── */
-    if ([action isEqualToString:@PMDaemonActionDeleteJob] ||
-        [action isEqualToString:@PMDaemonActionHoldJob]   ||
-        [action isEqualToString:@PMDaemonActionResumeJob])
-    {
-        if ([job length] == 0)
-            return PDErrorResponse(@"'job' is required for job operations", 0);
-
-        NSInteger jobNum = [job integerValue];
-        if (jobNum <= 0)
-            return PDErrorResponse(@"Invalid job ID", 0);
-
-        NSString *jobURI = [NSString stringWithFormat:
-            @"ipp://localhost/jobs/%ld", (long)jobNum];
-
-        ipp_op_t op;
-        if      ([action isEqualToString:@PMDaemonActionDeleteJob]) op = IPP_OP_CANCEL_JOB;
-        else if ([action isEqualToString:@PMDaemonActionHoldJob])   op = IPP_OP_HOLD_JOB;
-        else                                                         op = IPP_OP_RELEASE_JOB;
-
-        http_t *http = PDOpenCUPS();
-        if (!http) return PDErrorResponse(@"Cannot connect to cupsd", 0);
-
-        ipp_t *request = ippNewRequest(op);
-        ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI,
-                     "job-uri", NULL, [jobURI UTF8String]);
-        ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_NAME,
-                     "requesting-user-name", NULL, "root");
-
-        ipp_t *resp         = cupsDoRequest(http, request, "/jobs/");
-        ipp_status_t status = ippGetStatusCode(resp);
-        ippDelete(resp);
-        httpClose(http);
-        return (status > IPP_STATUS_OK_EVENTS_COMPLETE)
-            ? PDIPPError(status) : PDOKResponse();
     }
 
     /* ── unknown action ─────────────────────────────────────────── */

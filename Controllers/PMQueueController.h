@@ -32,14 +32,12 @@ NS_ASSUME_NONNULL_BEGIN
 {
 @private
     IBOutlet NSWindow    *queueWindow;
-    IBOutlet NSTextView  *queueTextView;
     IBOutlet NSTableView *queueJobsTableView;
     IBOutlet NSTextField *queuePrinterNameTextField;
     IBOutlet NSTextField *queueTypeTextField;
     IBOutlet NSTextField *queueStatusTextField;
     IBOutlet NSTextField *queueNoteTextField;
     IBOutlet NSButton    *queuePauseButton;
-    IBOutlet NSButton    *queueContinueButton;
     IBOutlet NSButton    *queueDeleteButton;
 
     NSMutableArray *_printJobs;
@@ -48,10 +46,6 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, assign) PMQueueManager         *queueManager;
 @property (nonatomic, assign) PMOperationCoordinator *operationCoordinator;
-
-/** Open the queue window for the given printer.
- *  Pass nil to show jobs from ALL printers (lpstat -o). */
-- (IBAction)showQueue:(id)sender;
 - (void)showQueueForPrinter:(nullable PMPrinter *)printer;
 
 /** Reload jobs from CUPS for the current printer. */
@@ -62,10 +56,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /** IBActions wired in Queue.gorm. */
 - (IBAction)toggleQueueJobPause:(id)sender;
-- (IBAction)pauseQueueJob:(id)sender;
-- (IBAction)continueQueueJob:(id)sender;
 - (IBAction)deleteQueueJob:(id)sender;
 
 
-NS_ASSUME_NONNULL_END
 @end
+
+NS_ASSUME_NONNULL_END

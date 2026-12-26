@@ -12,12 +12,13 @@
  *
  * printmanagerd — PrintManager privilege daemon
  *
- * Listens on a Unix domain socket (/run/printmanager/cups.sock) as root.
+ * Listens on a Unix domain socket (see PMPlatform.h) as root.
  * The socket is created with mode 0660 and group 'lpadmin', so the kernel
  * prevents any process not in that group from connecting — no setuid required.
  *
  * For each accepted connection:
- *   1. Read SO_PEERCRED  → verify gid/supplementary groups include lpadmin.
+ *   1. Ask the kernel who is calling (SO_PEERCRED, or getpeereid() on the BSDs)
+ *      → root, or a user of group lpadmin.
  *   2. Read newline-delimited JSON request (max PM_DAEMON_MAX_REQUEST_BYTES).
  *   3. Dispatch to PMDaemonDispatcher.
  *   4. Write newline-delimited JSON response.
@@ -27,7 +28,8 @@
  *   • Single-threaded accept loop — CUPS operations are fast (<1s each)
  *     and the app serializes requests, so concurrency is not needed.
  *   • No persistent state — each connection is fully independent.
- *   • Runs under systemd (see printmanagerd.service); SIGTERM causes clean exit.
+ *   • Runs under systemd (printmanagerd.service) or FreeBSD's rc
+ *     (printmanagerd.rc); SIGTERM causes clean exit.
  */
 
 #import <Foundation/Foundation.h>

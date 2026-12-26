@@ -9,14 +9,13 @@
 */
 
 #import <Foundation/Foundation.h>
-#import "PMWritableManager.h"
 #import "PMPrinterManagerDelegate.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 @class PMPrivilegedHelperClient;
 
-@interface PMPrinterManager : NSObject <PMWritableManager>
+@interface PMPrinterManager : NSObject
 {
 @private
     PMPrivilegedHelperClient *_privilegedHelperClient;
@@ -28,16 +27,6 @@ NS_ASSUME_NONNULL_BEGIN
  */
 @property (nonatomic, assign) id<PMPrinterManagerDelegate> delegate;
 
-/* ── Read operations ─────────────────────────────────────────────── */
-
-- (NSArray *)availablePrintersWithError:(NSError * _Nullable * _Nullable)error;
-- (NSString *)defaultPrinterNameWithError:(NSError * _Nullable * _Nullable)error;
-- (NSArray *)availableDevicesWithError:(NSError * _Nullable * _Nullable)error;
-- (NSArray *)availableDriverModelsWithError:(NSError * _Nullable * _Nullable)error;
-
-/* ── PMWritableManager ───────────────────────────────────────────── */
-
-- (BOOL)writeOperationsEnabled;
 
 /* ── Write operations ────────────────────────────────────────────── */
 
@@ -56,7 +45,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)deletePrinterWithName:(NSString *)name error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)pausePrinterWithName:(NSString *)name error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)resumePrinterWithName:(NSString *)name error:(NSError * _Nullable * _Nullable)error;
-- (BOOL)setPrinterWithName:(NSString *)name enabled:(BOOL)enabled error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)setPrinterWithName:(NSString *)name acceptingJobs:(BOOL)accepting error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)setPrinterWithName:(NSString *)name shared:(BOOL)shared error:(NSError * _Nullable * _Nullable)error;
 - (BOOL)setPrinterWithName:(NSString *)name paperSize:(NSString *)mediaFlag error:(NSError * _Nullable * _Nullable)error;
@@ -76,5 +64,6 @@ NS_ASSUME_NONNULL_BEGIN
                    options:(NSDictionary *)options
                      error:(NSError * _Nullable * _Nullable)error;
 
-NS_ASSUME_NONNULL_END
 @end
+
+NS_ASSUME_NONNULL_END

@@ -9,7 +9,6 @@
 */
 
 #import <AppKit/AppKit.h>
-#import "../Managers/PMWritableManager.h"
 #import "PMOperationCoordinator.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -26,7 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
 /**
  * PrintManagerController — application coordinator (app delegate).
  *
- * Responsibilities after Phase 4 refactoring:
+ * Responsibilities :
  *   - NSApp delegate (applicationDidFinishLaunching:, windowWillClose:)
  *   - Menu validation and menu-item state
  *   - Security / privilege window actions
@@ -89,8 +88,8 @@ NS_ASSUME_NONNULL_BEGIN
 /* ── Printers window shortcut ─────────────────────────────────────── */
 - (IBAction)showPrintersWindow:(id)sender;
 
-/* ── PMWritableManager sync ──────────────────────────────────────── */
 
+
+@end
 
 NS_ASSUME_NONNULL_END
-@end

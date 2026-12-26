@@ -16,17 +16,16 @@
  *
  * Protocol summary
  * ────────────────
- * Transport : Unix domain socket  /run/printmanager/cups.sock
+ * Transport : Unix domain socket  <PM_RUNDIR>/cups.sock (see PMPlatform.h)
  * Framing   : newline-delimited JSON  (one JSON object per line)
  * Direction : request → response  (synchronous, one request at a time per connection)
- * Auth      : kernel SO_PEERCRED — only processes in group 'lpadmin' are accepted
+ * Auth      : the kernel says who calls — only processes in group 'lpadmin' are accepted
  *
  * Request format
  * ──────────────
  *   { "version": "1.0",
  *     "action":  "<PMDaemonActionXxx>",
- *     "printer": "<name>",          // optional for job actions
- *     "job":     "<jobID>",         // job actions only
+ *     "printer": "<name>",          // all but ping
  *     "params":  { ... }            // action-specific, see below
  *   }
  *
@@ -42,9 +41,10 @@
 #ifndef PM_DAEMON_PROTOCOL_H
 #define PM_DAEMON_PROTOCOL_H
 
+#include "PMPlatform.h"   /* PM_RUNDIR */
+
 /* ── Socket path ─────────────────────────────────────────────────── */
-#define PM_DAEMON_SOCKET_PATH   "/run/printmanager/cups.sock"
-#define PM_DAEMON_SOCKET_GROUP  "lpadmin"
+#define PM_DAEMON_SOCKET_PATH   PM_RUNDIR "/cups.sock"
 #define PM_DAEMON_SOCKET_MODE   0660
 
 /* ── Protocol version ────────────────────────────────────────────── */
@@ -54,14 +54,7 @@
 #define PMDaemonKeyVersion      "version"
 #define PMDaemonKeyAction       "action"
 #define PMDaemonKeyPrinter      "printer"
-#define PMDaemonKeyJob          "job"
 #define PMDaemonKeyParams       "params"
-
-/* ── Response field keys ─────────────────────────────────────────── */
-#define PMDaemonKeyOK           "ok"
-#define PMDaemonKeyError        "error"
-#define PMDaemonKeyCode         "code"
-#define PMDaemonKeyData         "data"
 
 /* ── Param field keys (inside "params") ─────────────────────────── */
 #define PMDaemonParamURI        "uri"
@@ -70,7 +63,6 @@
 #define PMDaemonParamDescription "description"
 #define PMDaemonParamMedia      "media"
 #define PMDaemonParamValue      "value"    /* set-shared: "true"/"false" */
-#define PMDaemonParamFile       "file"     /* print-test-page: absolute path */
 #define PMDaemonParamOptions    "options"  /* modify-printer: dict PPD keyword=choice */
 #define PMDaemonParamKeys       "keys"     /* read-ppd: comma-separated keys */
 
@@ -78,7 +70,9 @@
 /*
  * Printer management
  *   create-printer   printer+params{uri,model?,location?,description?}
- *   modify-printer   printer+params{uri?,model?,location?,description?}
+ *   modify-printer   printer+params{uri?,model?,location?,description?,options?}
+ *                    an empty location or description clears it; "options"
+ *                    changes the defaults of the printer's PPD
  *   delete-printer   printer
  *
  * Printer state
@@ -92,14 +86,6 @@
  *
  * PPD inspection (read-only, runs as root to read /etc/cups/ppd/)
  *   read-ppd         printer+params{keys?:"NickName,DefaultPageSize,..."}
- *
- * Test / print
- *   print-test-page  printer+params{file:"/path/to/testpage"}
- *
- * Job management
- *   delete-job       job
- *   hold-job         job
- *   resume-job       job
  */
 #define PMDaemonActionCreatePrinter    "create-printer"
 #define PMDaemonActionModifyPrinter    "modify-printer"
@@ -112,10 +98,6 @@
 #define PMDaemonActionSetPaperSize     "set-paper-size"
 #define PMDaemonActionSetDefault       "set-default"
 #define PMDaemonActionReadPPD          "read-ppd"
-#define PMDaemonActionPrintTestPage    "print-test-page"
-#define PMDaemonActionDeleteJob        "delete-job"
-#define PMDaemonActionHoldJob          "hold-job"
-#define PMDaemonActionResumeJob        "resume-job"
 
 /* ── Health check (no auth required) ────────────────────────────── */
 #define PMDaemonActionPing             "ping"
@@ -123,39 +105,10 @@
 /* ── Maximum sizes ───────────────────────────────────────────────── */
 #define PM_DAEMON_MAX_REQUEST_BYTES  (64 * 1024)   /* 64 KB — generous for any valid request */
 #define PM_DAEMON_MAX_RESPONSE_BYTES (256 * 1024)  /* 256 KB — for read-ppd with many keys   */
-#define PM_DAEMON_RECV_TIMEOUT_SECS  5             /* seconds before recv gives up            */
-
-/* ── ObjC convenience (app side only) ───────────────────────────── */
-#ifdef __OBJC__
-#import <Foundation/Foundation.h>
-
-/** All valid action strings as an NSArray — used for input validation. */
-static inline NSArray *PMDaemonAllActions(void)
-{
-    static NSArray *sActions = nil;
-    static dispatch_once_t sOnce;
-    dispatch_once(&sOnce, ^{
-        sActions = @[
-            @PMDaemonActionCreatePrinter,
-            @PMDaemonActionModifyPrinter,
-            @PMDaemonActionDeletePrinter,
-            @PMDaemonActionPausePrinter,
-            @PMDaemonActionResumePrinter,
-            @PMDaemonActionAcceptJobs,
-            @PMDaemonActionRejectJobs,
-            @PMDaemonActionSetShared,
-            @PMDaemonActionSetPaperSize,
-            @PMDaemonActionSetDefault,
-            @PMDaemonActionReadPPD,
-            @PMDaemonActionPrintTestPage,
-            @PMDaemonActionDeleteJob,
-            @PMDaemonActionHoldJob,
-            @PMDaemonActionResumeJob,
-            @PMDaemonActionPing,
-        ];
-    });
-    return sActions;
-}
-#endif /* __OBJC__ */
+#define PM_DAEMON_RECV_TIMEOUT_SECS  5             /* for a request to arrive whole           */
+#define PM_DAEMON_CUPS_TIMEOUT_SECS  30            /* the daemon's wait for a cupsd reply     */
+#define PM_DAEMON_REPLY_TIMEOUT_SECS 75            /* the app's wait for the daemon: longer
+                                                      than two of the above, as installing a
+                                                      driver can take cupsd many seconds      */
 
 #endif /* PM_DAEMON_PROTOCOL_H */

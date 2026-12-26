@@ -75,14 +75,6 @@ NS_ASSUME_NONNULL_BEGIN
                     shared:(BOOL)shared
                      error:(NSError * _Nullable * _Nullable)error;
 
-- (BOOL)printTestPageForPrinter:(NSString *)name
-                       filePath:(NSString *)filePath
-                          error:(NSError * _Nullable * _Nullable)error;
-
-- (BOOL)deleteJobWithID:(NSString *)jobID error:(NSError * _Nullable * _Nullable)error;
-- (BOOL)holdJobWithID:(NSString *)jobID error:(NSError * _Nullable * _Nullable)error;
-- (BOOL)resumeJobWithID:(NSString *)jobID error:(NSError * _Nullable * _Nullable)error;
-
 /** Reads the full set of user-selectable PPD options for a printer
  *  (sends read-ppd with keys "options"; runs as root in the daemon).
  *  Returns an array of { keyword, label, default, choices:[{keyword,label}] }

@@ -32,17 +32,47 @@
 #include <syslog.h>
 #include <fcntl.h>
 
-/* SO_PEERCRED is Linux-specific.
- * On platforms without it (future macOS port) we skip the credential check —
- * the socket permissions (0660 lpadmin) are still the primary gate. */
-#if defined(__linux__)
-#  include <sys/socket.h>
-#  define PM_HAS_PEERCRED 1
-#else
-#  define PM_HAS_PEERCRED 0
-#endif
+#include <time.h>
 
 /* ── Helpers ──────────────────────────────────────────────────────── */
+
+/** Asks the kernel who is at the other end of the socket. Linux gives it
+ *  with SO_PEERCRED; the BSDs and macOS with getpeereid(), which does not
+ *  report the pid (it stays at -1, and is only used for logging). */
+static BOOL peerCredentials(int fd, uid_t *uid, pid_t *pid)
+{
+    *pid = -1;
+#if defined(__linux__)
+    struct ucred cred;
+    socklen_t    credLen = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &credLen) != 0) return NO;
+    *uid = cred.uid;
+    *pid = cred.pid;
+    return YES;
+#else
+    gid_t gid;
+    return getpeereid(fd, uid, &gid) == 0;
+#endif
+}
+
+/** Request fields as they may be logged: a client can send any JSON type,
+ *  and a newline in a name would forge a log line. */
+static const char *logField(id value)
+{
+    if (value == nil) return "(none)";
+    if (![value isKindOfClass:[NSString class]]
+        || [value rangeOfCharacterFromSet:
+               [NSCharacterSet controlCharacterSet]].location != NSNotFound)
+        return "(invalid)";
+    return [value UTF8String] ?: "(invalid)";
+}
+
+static time_t monotonicSeconds(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec;
+}
 
 /** Returns the GID of group 'lpadmin' (or -1 if not found). */
 static gid_t lpadminGID(void)
@@ -150,8 +180,15 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
     addr.sun_family = AF_UNIX;
     strncpy(addr.sun_path, PM_DAEMON_SOCKET_PATH, sizeof(addr.sun_path) - 1);
 
-    if (bind(_listenFd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        int e = errno;
+    /* The socket is born closed to everyone but root, so nobody can connect
+     * before its group and mode are set below. */
+    mode_t oldMask = umask(0177);
+    int    bindRC  = bind(_listenFd, (struct sockaddr *)&addr, sizeof(addr));
+    int    bindErr = errno;
+    umask(oldMask);
+
+    if (bindRC < 0) {
+        int e = bindErr;
         close(_listenFd); _listenFd = -1;
         if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain
                                                 code:e
@@ -162,11 +199,25 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
         return NO;
     }
 
-    /* Set ownership root:lpadmin and mode 0660 so only lpadmin members connect. */
+    /* Set ownership root:lpadmin and mode 0660 so only lpadmin members connect.
+     * Without that group the socket stays as root's alone. */
     gid_t gid = lpadminGID();
-    if (gid != (gid_t)-1)
-        chown(PM_DAEMON_SOCKET_PATH, 0, gid);
-    chmod(PM_DAEMON_SOCKET_PATH, PM_DAEMON_SOCKET_MODE);
+    if (gid == (gid_t)-1) {
+        syslog(LOG_WARNING,
+               "group lpadmin does not exist: only root can use printmanagerd");
+    } else if (chown(PM_DAEMON_SOCKET_PATH, 0, gid) != 0
+               || chmod(PM_DAEMON_SOCKET_PATH, PM_DAEMON_SOCKET_MODE) != 0) {
+        int e = errno;
+        unlink(PM_DAEMON_SOCKET_PATH);
+        close(_listenFd); _listenFd = -1;
+        if (error) *error = [NSError errorWithDomain:NSPOSIXErrorDomain
+                                                code:e
+                                            userInfo:@{ NSLocalizedDescriptionKey:
+                                                [NSString stringWithFormat:
+                                                    @"cannot set the permissions of %s: %s",
+                                                    PM_DAEMON_SOCKET_PATH, strerror(e)] }];
+        return NO;
+    }
 
     if (listen(_listenFd, 8) < 0) {
         int e = errno;
@@ -201,43 +252,52 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
     }
 
     @autoreleasepool {
-        [self handleConnection:connFd];
+        /* One bad request must not take the daemon down with it. */
+        @try {
+            [self handleConnection:connFd];
+        }
+        @catch (NSException *e) {
+            syslog(LOG_ERR, "exception while handling a request: %s: %s",
+                   [[e name] UTF8String], [[e reason] UTF8String]);
+            [self writeErrorResponse:connFd message:@"Internal error" code:0];
+        }
     }
     close(connFd);
 }
 
 - (void)handleConnection:(int)connFd
 {
-    /* ── 1. Verify caller via SO_PEERCRED ────────────────────────── */
+    /* Never wait forever for a client, either to read or to write. */
+    struct timeval tv = { .tv_sec = PM_DAEMON_RECV_TIMEOUT_SECS, .tv_usec = 0 };
+    setsockopt(connFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(connFd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    /* ── 1. Verify the caller with the kernel's credentials ──────── */
     uid_t callerUID = (uid_t)-1;
     pid_t callerPID = -1;
 
-#if PM_HAS_PEERCRED
-    struct ucred cred;
-    socklen_t credLen = sizeof(cred);
-    if (getsockopt(connFd, SOL_SOCKET, SO_PEERCRED, &cred, &credLen) == 0) {
-        callerUID = cred.uid;
-        callerPID = cred.pid;
-        gid_t adminGID = lpadminGID();
-        /* Allow root (uid 0) unconditionally; others must be in lpadmin. */
-        if (callerUID != 0 && adminGID != (gid_t)-1 && !uidInGroup(callerUID, adminGID)) {
-            syslog(LOG_WARNING,
-                   "rejected connection from uid=%d pid=%d (not in lpadmin)",
-                   (int)callerUID, (int)callerPID);
-            [self writeErrorResponse:connFd
-                             message:@"Unauthorized: caller is not a member of lpadmin"
-                                code:0];
-            return;
-        }
-    } else {
-        syslog(LOG_WARNING, "getsockopt(SO_PEERCRED) failed: %s", strerror(errno));
+    if (!peerCredentials(connFd, &callerUID, &callerPID)) {
+        syslog(LOG_WARNING, "cannot get the peer credentials: %s", strerror(errno));
         /* Fail closed: if we can't verify, reject. */
         [self writeErrorResponse:connFd
                          message:@"Cannot verify caller credentials"
                             code:0];
         return;
     }
-#endif
+
+    /* Allow root (uid 0) unconditionally; others must be in lpadmin, so
+     * without that group there is nobody else to allow. */
+    gid_t adminGID = lpadminGID();
+    if (callerUID != 0
+        && (adminGID == (gid_t)-1 || !uidInGroup(callerUID, adminGID))) {
+        syslog(LOG_WARNING,
+               "rejected connection from uid=%d pid=%d (not in lpadmin)",
+               (int)callerUID, (int)callerPID);
+        [self writeErrorResponse:connFd
+                         message:@"Unauthorized: caller is not a member of lpadmin"
+                            code:0];
+        return;
+    }
 
     /* ── 2. Read newline-delimited request ──────────────────────── */
     NSMutableData *buffer = [NSMutableData dataWithCapacity:4096];
@@ -245,11 +305,12 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
     ssize_t n;
     BOOL foundNewline = NO;
 
-    /* Set recv timeout */
-    struct timeval tv = { .tv_sec = PM_DAEMON_RECV_TIMEOUT_SECS, .tv_usec = 0 };
-    setsockopt(connFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    /* SO_RCVTIMEO limits each recv(); the deadline limits all of them, as
+     * a client sending a byte now and then would hold up everyone else. */
+    time_t deadline = monotonicSeconds() + PM_DAEMON_RECV_TIMEOUT_SECS;
 
-    while ([buffer length] < PM_DAEMON_MAX_REQUEST_BYTES) {
+    while ([buffer length] < PM_DAEMON_MAX_REQUEST_BYTES
+           && monotonicSeconds() <= deadline) {
         n = recv(connFd, chunk, sizeof(chunk), 0);
         if (n <= 0) break;
         [buffer appendBytes:chunk length:(NSUInteger)n];
@@ -277,8 +338,9 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
     }
 
     /* ── 4. Version check ───────────────────────────────────────── */
-    NSString *version = [request objectForKey:@PMDaemonKeyVersion];
-    if (![version isEqualToString:@PM_DAEMON_PROTOCOL_VERSION]) {
+    id version = [request objectForKey:@PMDaemonKeyVersion];
+    if (![version isKindOfClass:[NSString class]]
+        || ![version isEqualToString:@PM_DAEMON_PROTOCOL_VERSION]) {
         NSString *msg = [NSString stringWithFormat:
             @"Protocol version mismatch: daemon requires %s, got %@",
             PM_DAEMON_PROTOCOL_VERSION, version ?: @"(none)"];
@@ -286,11 +348,11 @@ static BOOL uidInGroup(uid_t uid, gid_t gid)
         return;
     }
 
-    /* ── 5. Dispatch ────────────────────────────────────────────── */
+    /* ── 5. Dispatch (the dispatcher validates the request first) ── */
     syslog(LOG_INFO, "request from uid=%d pid=%d: action=%s printer=%s",
            (int)callerUID, (int)callerPID,
-           [[request objectForKey:@PMDaemonKeyAction] UTF8String] ?: "(none)",
-           [[request objectForKey:@PMDaemonKeyPrinter] UTF8String] ?: "(none)");
+           logField([request objectForKey:@PMDaemonKeyAction]),
+           logField([request objectForKey:@PMDaemonKeyPrinter]));
 
     NSDictionary *response = [_dispatcher dispatchRequest:request
                                                 callerUID:callerUID];
@@ -361,10 +423,6 @@ static BOOL writeAll(int fd, const void *buf, size_t len)
 - (void)dealloc
 {
     [self stop];
-#if !__has_feature(objc_arc)
-    [_dispatcher release];
-    [super dealloc];
-#endif
 }
 
 @end

@@ -1,8 +1,4 @@
-"CUPS Error" = "CUPS Error";
-"No printer selected" = "No printer selected";
-"Default" = "Default";
-"Queue viewer will be implemented in the next phase." = "Queue viewer will be implemented in the next phase.";
-"Print Queue" = "Print Queue";
-"This first phase is read-only. Administrative CUPS operations will be enabled in a later phase." = "This first phase is read-only. Administrative CUPS operations will be enabled in a later phase.";
-"Read Only" = "Read Only";
+/* PrintManager. Copyright (C) 2020-2026 Andres Morales. GPL version 2 or later. */
+/* Texts of the code. They are in English there: this file only needs those to
+ * be shown otherwise. */
 "OK" = "OK";

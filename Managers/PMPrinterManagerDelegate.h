@@ -14,45 +14,19 @@ NS_ASSUME_NONNULL_BEGIN
 
 @class PMPrinterManager;
 @class PMPrinter;
-@class PMDevice;
 
 /**
  * PMPrinterManagerDelegate
  *
  * Adopted by objects that want to be notified when PMPrinterManager
- * completes read or write operations.
+ * completes write operations.
  *
  * All methods are @optional so adopters only implement what they need.
- * The delegate is always called on the same thread that initiated the
- * operation (main thread for UI-triggered calls).
+ * The delegate is always called on the main thread.
  */
 @protocol PMPrinterManagerDelegate <NSObject>
 
 @optional
-
-/* ── Read results ────────────────────────────────────────────────── */
-
-/**
- * Called after -availablePrintersWithError: completes.
- * @param manager  The manager that performed the operation.
- * @param printers Array of PMPrinter objects, or nil on failure.
- * @param error    Non-nil when the operation failed.
- */
-- (void)printerManager:(PMPrinterManager *)manager
-    didUpdatePrinters:(NSArray *)printers
-                error:(NSError *)error;
-
-/**
- * Called after -availableDevicesWithError: and
- * -availableDriverModelsWithError: complete together.
- * @param devices  Array of PMDevice objects, or nil on failure.
- * @param models   Array of NSString driver model entries, or nil.
- * @param error    Non-nil when the operation failed.
- */
-- (void)printerManager:(PMPrinterManager *)manager
-    didUpdateDevices:(NSArray *)devices
-              models:(NSArray *)models
-               error:(NSError *)error;
 
 /* ── Write results ───────────────────────────────────────────────── */
 
@@ -60,7 +34,7 @@ NS_ASSUME_NONNULL_BEGIN
  * Called after any mutating operation (create, modify, delete,
  * pause, resume, set-enabled, set-accepting, set-shared, test page).
  * @param operation  Localized human-readable name, e.g. "Create Printer".
- * @param succeeded  YES when the CUPS command exited with status 0.
+ * @param succeeded  YES when it was done.
  * @param error      Non-nil when succeeded is NO.
  */
 - (void)printerManager:(PMPrinterManager *)manager
@@ -68,6 +42,6 @@ NS_ASSUME_NONNULL_BEGIN
              succeeded:(BOOL)succeeded
                  error:(NSError *)error;
 
+@end
 
 NS_ASSUME_NONNULL_END
-@end

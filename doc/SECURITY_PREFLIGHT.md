@@ -46,12 +46,10 @@ make clean
 make
 ```
 
-The daemon backend is always compiled (`-DPM_USE_DAEMON=1`); there are no
+The daemon backend is always compiled; there are no
 write-enable or privilege-backend build profiles.
 
 ## Test-page note
 
-`print-test-page` resolves the `--file` argument, opens it with
-`O_RDONLY|O_NOFOLLOW`, confirms it is a regular file, and streams its bytes to
-CUPS via the IPP create-job/send-document sequence — the path is never handed to
-cupsd. All of this happens inside the daemon, after caller authentication.
+The app sends the test page straight to CUPS with `cupsPrintFile2()`, as any
+user may print. The daemon neither opens nor prints files for its callers.

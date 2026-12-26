@@ -19,11 +19,7 @@
 
 set -u
 
-INSTALL_DIR="${PRINTMANAGER_HELPER_DIR:-/usr/libexec/PrintManager}"
-DAEMON_PATH="$INSTALL_DIR/printmanagerd"
-HELPER_PATH="$INSTALL_DIR/PrintManagerHelper"
-SOCKET_PATH="${PM_DAEMON_SOCKET:-/run/printmanager/cups.sock}"
-SERVICE_NAME="printmanagerd"
+. "$(dirname "$0")/printmanager-platform.sh"
 PASS=0; FAIL=0
 
 c_ok=''; c_fail=''; c_warn=''; c_reset=''
@@ -42,36 +38,29 @@ printf '\n=== PrintManager daemon verification ===\n'
 # ── Binary checks ─────────────────────────────────────────────────
 hdr "Binaries"
 [ -x "$DAEMON_PATH" ]      && ok  "daemon binary exists: $DAEMON_PATH" \
-                            || fail "daemon binary" "not found at $DAEMON_PATH — run: sudo make -C Helpers/printmanagerd install"
-[ -x "$HELPER_PATH" ]      && ok  "helper binary exists: $HELPER_PATH" \
-                            || fail "helper binary" "not found at $HELPER_PATH"
+                            || fail "daemon binary" "not found at $DAEMON_PATH — run: sudo Packaging/scripts/printmanager-install-daemon.sh"
 
-# ── Permissions — daemon must NOT be setuid ───────────────────────
-hdr "Permissions (setuid removed)"
+# ── Permissions — nothing may be setuid ───────────────────────────
+hdr "Permissions (no setuid)"
 if [ -x "$DAEMON_PATH" ]; then
-    DPERMS=$(stat -c '%a' "$DAEMON_PATH" 2>/dev/null || stat -f '%Lp' "$DAEMON_PATH" 2>/dev/null)
+    DPERMS=$(file_mode "$DAEMON_PATH")
     case "$DPERMS" in
-        755|0755) ok "daemon is NOT setuid (mode $DPERMS)" ;;
-        4755)     fail "daemon setuid" "daemon is still setuid 4755 — run: sudo chmod 0755 $DAEMON_PATH" ;;
-        *)        warn "daemon mode is $DPERMS (expected 755)" ;;
+        755)  ok "daemon is NOT setuid (mode $DPERMS)" ;;
+        4755) fail "daemon setuid" "daemon is setuid 4755 — run: sudo chmod 0755 $DAEMON_PATH" ;;
+        *)    warn "daemon mode is $DPERMS (expected 755)" ;;
     esac
 fi
-
-if [ -x "$HELPER_PATH" ]; then
-    HPERMS=$(stat -c '%a' "$HELPER_PATH" 2>/dev/null || stat -f '%Lp' "$HELPER_PATH" 2>/dev/null)
-    case "$HPERMS" in
-        755|0755) ok "helper is NOT setuid (mode $HPERMS)" ;;
-        4755)     fail "helper setuid" "helper is still setuid 4755 — run: sudo chmod 0755 $HELPER_PATH" ;;
-        *)        warn "helper mode is $HPERMS (expected 755)" ;;
-    esac
+# Left by versions before the daemon; it is no longer used.
+if [ -u "$INSTALL_DIR/PrintManagerHelper" ]; then
+    fail "old helper" "it is setuid and unused — run: sudo rm $INSTALL_DIR/PrintManagerHelper"
 fi
 
 # ── Socket ────────────────────────────────────────────────────────
 hdr "Socket"
 if [ -S "$SOCKET_PATH" ]; then
     ok "socket exists: $SOCKET_PATH"
-    SPERMS=$(stat -c '%a' "$SOCKET_PATH" 2>/dev/null || stat -f '%Lp' "$SOCKET_PATH" 2>/dev/null)
-    SGROUP=$(stat -c '%G' "$SOCKET_PATH" 2>/dev/null || stat -f '%Sg' "$SOCKET_PATH" 2>/dev/null)
+    SPERMS=$(file_mode "$SOCKET_PATH")
+    SGROUP=$(file_group "$SOCKET_PATH")
     [ "$SPERMS" = "660" ] && ok "socket mode is 660" \
         || fail "socket mode" "expected 660, got $SPERMS"
     case "$SGROUP" in
@@ -82,42 +71,41 @@ else
     fail "socket" "not found at $SOCKET_PATH — is printmanagerd running?"
 fi
 
-# ── systemd service ───────────────────────────────────────────────
-hdr "Systemd service"
-if command -v systemctl >/dev/null 2>&1; then
-    if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
-        ok "daemon is active (systemctl)"
+# ── Service ───────────────────────────────────────────────────────
+hdr "Service"
+if ! service_manager_available; then
+    warn "no service manager found — skipping service checks"
+elif [ ! -f "$SERVICE_PATH" ]; then
+    fail "service" "not found at $SERVICE_PATH — run: sudo Packaging/scripts/printmanager-install-daemon.sh"
+else
+    # On FreeBSD the pid file is only readable by root, but status finds the
+    # process anyway.
+    if service_is_active; then
+        ok "daemon is active"
     else
-        fail "daemon active" "not running — run: sudo systemctl start $SERVICE_NAME"
+        fail "daemon active" "not running — run: sudo $START_CMD"
     fi
 
-    if systemctl is-enabled --quiet "$SERVICE_NAME" 2>/dev/null; then
+    if service_is_enabled; then
         ok "daemon is enabled at boot"
     else
-        warn "daemon is not enabled at boot — run: sudo systemctl enable $SERVICE_NAME"
+        warn "daemon is not enabled at boot — run: sudo $ENABLE_CMD"
     fi
-else
-    warn "systemd not available — skipping service checks"
 fi
 
 # ── Ping via socket ───────────────────────────────────────────────
 hdr "Connectivity"
-if command -v socat >/dev/null 2>&1; then
-    PING_RESP=$(echo '{"version":"1.0","action":"ping"}' | \
-                socat -t 3 - "UNIX-CONNECT:$SOCKET_PATH" 2>/dev/null || echo '')
-    if [ -n "$PING_RESP" ]; then
-        if echo "$PING_RESP" | python3 -c \
-            "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get('ok') else 1)" \
-            2>/dev/null; then
-            ok "daemon responds to ping"
-        else
-            fail "ping response" "got: $PING_RESP"
-        fi
+if request_tool_available; then
+    PING_RESP=$(send_request '{"version":"1.0","action":"ping"}')
+    if response_ok "$PING_RESP" true; then
+        ok "daemon responds to ping"
+    elif [ -n "$PING_RESP" ]; then
+        fail "ping response" "got: $PING_RESP"
     else
-        fail "ping" "no response from daemon"
+        fail "ping" "no response from daemon (is this user in lpadmin?)"
     fi
 else
-    warn "socat not installed — skipping connectivity test"
+    warn "neither socat nor nc is installed — skipping connectivity test"
 fi
 
 # ── lpadmin group ─────────────────────────────────────────────────
@@ -131,21 +119,7 @@ if id -Gn "$CURRENT_USER" 2>/dev/null | tr ' ' '\n' | grep -qxE 'lpadmin|_lpadmi
     ok "current user ($CURRENT_USER) is in lpadmin"
 else
     warn "current user ($CURRENT_USER) is NOT in lpadmin"
-    warn "Add with: sudo usermod -aG lpadmin $CURRENT_USER  (then log out and back in)"
-fi
-
-# ── Version check ─────────────────────────────────────────────────
-hdr "Versions"
-if [ -x "$DAEMON_PATH" ]; then
-    DVER=$("$DAEMON_PATH" --version 2>/dev/null || echo "(version flag not supported)")
-    ok "printmanagerd: $DVER"
-fi
-if [ -x "$HELPER_PATH" ]; then
-    HVER=$("$HELPER_PATH" --version 2>/dev/null || echo "(unknown)")
-    case "$HVER" in
-        *0.3*) ok "PrintManagerHelper: $HVER" ;;
-        *)     fail "helper version" "expected 0.3, got: $HVER — rebuild and reinstall" ;;
-    esac
+    warn "Add with: sudo $ADD_USER_CMD $CURRENT_USER  (then log out and back in)"
 fi
 
 # ── Results ───────────────────────────────────────────────────────

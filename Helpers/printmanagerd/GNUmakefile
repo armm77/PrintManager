@@ -1,12 +1,15 @@
 # GNUmakefile — printmanagerd privilege daemon
 #
-# Builds as a command-line tool (no GUI) that runs as root under systemd.
-# Links against libcups for direct IPP access.
+# Builds as a command-line tool (no GUI) that runs as root under systemd, or
+# under rc on FreeBSD. Links against libcups for direct IPP access.
 #
-# Usage:
+# Usage (gmake on FreeBSD):
 #   make              — build
-#   sudo make install — install to /usr/libexec/PrintManager/printmanagerd (chmod 0755, no setuid)
+#   sudo make install — install it (mode 0755, no setuid) where PMPlatform.h says
 #   make clean        — remove build artifacts
+#
+# To install the service too, and check that it works, use instead
+# Packaging/scripts/printmanager-install-daemon.sh
 
 GNUSTEP_INSTALLATION_DOMAIN = LOCAL
 
@@ -37,6 +40,7 @@ printmanagerd_OBJC_FILES = \
     PMDaemonValidation.m
 
 printmanagerd_HEADER_FILES = \
+    PMPlatform.h \
     PMDaemonProtocol.h \
     PMDaemonServer.h \
     PMDaemonDispatcher.h \
@@ -50,10 +54,15 @@ ADDITIONAL_OBJCFLAGS += -Wall -Wextra -Wno-unused-parameter -Werror
 # _GNU_SOURCE is required for SO_PEERCRED / struct ucred on Linux.
 ADDITIONAL_OBJCFLAGS += -D_GNU_SOURCE
 
+# The same paths as in PMPlatform.h.
+ifeq ($(shell uname -s),FreeBSD)
+ADDITIONAL_INCLUDE_DIRS += -I/usr/local/include
+ADDITIONAL_LIB_DIRS     += -L/usr/local/lib
+DAEMON_INSTALL_DIR = /usr/local/libexec/PrintManager
+else
 DAEMON_INSTALL_DIR = /usr/libexec/PrintManager
+endif
 DAEMON_BINARY      = $(DAEMON_INSTALL_DIR)/printmanagerd
-SERVICE_INSTALL_DIR = /etc/systemd/system
-SERVICE_FILE        = printmanagerd.service
 
 include $(GNUSTEP_MAKEFILES)/tool.make
 
@@ -66,11 +75,9 @@ after-install::
 	    echo "ERROR: compiled binary not found in obj/"; exit 1; \
 	fi; \
 	install -m 0755 "$$BINARY" "$(DAEMON_BINARY)" && \
-	chown root:root "$(DAEMON_BINARY)" && \
+	chown 0:0 "$(DAEMON_BINARY)" && \
 	echo "Daemon installed: $$(ls -la $(DAEMON_BINARY))"
 	@echo ""
-	@echo "NOTE: no setuid bit — the daemon runs as root via systemd, not setuid."
-	@echo "Install the systemd unit with:"
-	@echo "  sudo cp $(SERVICE_FILE) $(SERVICE_INSTALL_DIR)/"
-	@echo "  sudo systemctl daemon-reload"
-	@echo "  sudo systemctl enable --now printmanagerd"
+	@echo "NOTE: no setuid bit — the daemon runs as root as a system service."
+	@echo "To install and start that service, from the root of the project:"
+	@echo "  sudo Packaging/scripts/printmanager-install-daemon.sh"

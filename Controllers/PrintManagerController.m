@@ -10,6 +10,7 @@
 
 #import "PrintManagerController.h"
 #import "PMOperationCoordinator.h"
+#import "PMLocalization.h"
 #import "PMPrintersController.h"
 #import "PMQueueController.h"
 #import "PMPrinterFormController.h"
@@ -18,7 +19,6 @@
 #import "../Managers/PMSecurityManager.h"
 #import "../Managers/PMAuditLogger.h"
 #import "../Managers/PMDiagnosticsManager.h"
-#import "../Models/PMMemory.h"
 
 /* Menu item identity. Set each item's `tag` to one of these values in
  * MainMenu.gorm; the code wires target/action by tag (see
@@ -108,13 +108,16 @@ typedef NS_ENUM(NSInteger, PMMenuTag) {
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification
 {
+    /* The menu and the Info panel, which come in PrintManager.gorm. The other
+     * windows are translated when they are loaded. */
+    PMLocalizeMenu([NSApp mainMenu]);
+    for (NSWindow *window in [NSApp windows])
+        if ([window styleMask] & NSTitledWindowMask) PMLocalizeWindow(window);
+
     [self stabilizePrintersMenuItem:self];
     [self performSelector:@selector(stabilizePrintersMenuItem:)
                withObject:self afterDelay:0.5];
 
-    /* Pre-warm button image cache in background — images ready before
-     * the window opens, eliminating the ~1s delay on first show. */
-    [_printersController preloadButtonImages];
 
     [self performSelector:@selector(openPrintersWindowAfterLaunch:)
                withObject:self afterDelay:0.0];
@@ -247,11 +250,15 @@ typedef NS_ENUM(NSInteger, PMMenuTag) {
     NSString *message;
     if ([tail length] > 0) {
         message = [NSString stringWithFormat:
-            @"Audit log path:\n%@\n\nMost recent entries (newest last):\n\n%@",
+            NSLocalizedString(
+                @"Audit log path:\n%@\n\nMost recent entries (newest last):\n\n%@",
+                @"Audit log contents"),
             [_auditLogger logFilePath], tail];
     } else {
         message = [NSString stringWithFormat:
-            @"Audit log path:\n%@\n\nNo administrative operations have been logged yet.",
+            NSLocalizedString(
+                @"Audit log path:\n%@\n\nNo administrative operations have been logged yet.",
+                @"Empty audit log"),
             [_auditLogger logFilePath]];
     }
     [_operationCoordinator showScrollableText:message

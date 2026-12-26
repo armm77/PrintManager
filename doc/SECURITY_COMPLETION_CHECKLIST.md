@@ -11,7 +11,7 @@ make clean
 make
 ```
 
-The daemon backend is always compiled (`-DPM_USE_DAEMON=1`).
+The daemon backend is always compiled.
 
 ## 2. Install and enable the daemon
 

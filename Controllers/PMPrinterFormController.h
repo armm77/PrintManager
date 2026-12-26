@@ -24,54 +24,39 @@ NS_ASSUME_NONNULL_BEGIN
  * PMPrinterFormController
  *
  * Manages both the CreatePrinter.gorm window and the ModifyPrinter.gorm
- * window. A single boolean flag (_inCreateMode) distinguishes the two
- * flows, eliminating the need for two separate controller classes.
+ * window. Both may be open at once: each one has its own state.
  *
  * File owner of CreatePrinter.gorm and ModifyPrinter.gorm.
  * Injected dependencies: printerManager, operationCoordinator,
  *                        printersController (to trigger refresh).
  */
 @interface PMPrinterFormController : NSObject
-    <NSTableViewDataSource, NSTableViewDelegate,
-     NSTextFieldDelegate, PMPrinterManagerDelegate>
+    <NSTextFieldDelegate>
 {
 @private
     /* ModifyPrinter.gorm outlets */
     IBOutlet NSWindow     *modifyWindow;
     IBOutlet NSTextField  *modifyNameTextField;
-    IBOutlet NSTextField  *modifyStatusTextField;
-    IBOutlet NSTextField  *modifyDefaultTextField;
     IBOutlet NSTextField  *modifyURITextField;
     IBOutlet NSTextField  *modifyLocationTextField;
     IBOutlet NSTextField  *modifyDescriptionTextField;
-    IBOutlet NSTextField  *modifyAcceptingTextField;
-    IBOutlet NSTextField  *modifyPausedTextField;
-    IBOutlet NSTextView   *modifyRawInfoTextView;
-    IBOutlet NSTextField  *modifyRemoteNameTextField;
     IBOutlet NSTextField  *modifyHostNameTextField;
     IBOutlet NSTextField  *modifyPortTextField;
     IBOutlet NSTextField  *modifyQueuePathTextField;
     IBOutlet NSTextField  *modifyIPAddressTextField;
-    IBOutlet NSTableView  *modifyTypesTableView;
-    IBOutlet NSPopUpButton *modifyAccessPopUpButton;
     IBOutlet NSPopUpButton *modifyCommunicationPopUpButton;
     IBOutlet NSPopUpButton *modifyModelPopUpButton;
     IBOutlet NSPopUpButton *modifyMakePopupButton;
     IBOutlet NSPopUpButton *modifyPaperSizePopupButton;
     IBOutlet NSButton     *modifyDefaultCheckBox;
-    IBOutlet NSButton     *modifySelectHostButton;
     IBOutlet NSButton     *modifyEnabledButton;
     IBOutlet NSButton     *modifyAcceptingJobsButton;
     IBOutlet NSButton     *modifySharedButton;
-    IBOutlet NSButton     *modifyTestButton;
-    IBOutlet NSButton     *modifyQueueButton;
     IBOutlet NSButton     *modifyOKButton;
-    IBOutlet NSButton     *modifyApplyButton;
     IBOutlet NSButton     *modifyCancelButton;
     IBOutlet NSButton     *modifyDeleteButton;
 
-    /* "Options Drivers" box (Phase 3) — popups laid out in Gorm, filled by code */
-    IBOutlet NSBox         *modifyOptionsBox;
+    /* "Options Drivers" box — popups laid out in Gorm, filled by code */
     IBOutlet NSPopUpButton *modifyResolutionPopup;
     IBOutlet NSPopUpButton *modifyDuplexPopup;
     IBOutlet NSPopUpButton *modifyInputSlotPopup;
@@ -92,28 +77,35 @@ NS_ASSUME_NONNULL_BEGIN
     IBOutlet NSButton     *createAcceptingJobsCheckBox;
     IBOutlet NSButton     *createSharedCheckBox;
     IBOutlet NSButton     *createDefaultCheckBox;
-    IBOutlet NSButton     *createApplyButton;
 
-    NSMutableArray *_availableDevices;
-    NSMutableArray *_availableModels;
-    NSArray        *_allAvailableModels;      /* Create catalog — inmutable */
-    NSArray        *_modifyAllAvailableModels; /* Modify catalog — inmutable */
+    NSArray        *_createModels;            /* those that the Create popup shows */
+    NSMutableArray *_availableModels;         /* those that the Modify popup shows */
+    NSString       *_modifyRequested;         /* printer whose Modify is being opened */
+    NSArray        *_allAvailableModels;      /* Create catalog, never changed */
+    NSArray        *_modifyAllAvailableModels; /* Modify catalog, never changed */
     NSString       *_modifyDefaultQueuePath;
     NSArray        *_paperSizes;
-    /* Short-lived printerInfo cache — invalidated after any CUPS write */
-    NSString       *_cachedPrinterInfoName;
-    NSDictionary   *_cachedPrinterInfo;
-    NSDate         *_cachedPrinterInfoTime;  /* fallback when modifyQueuePathTextField=nil */
 
-    BOOL      _inCreateMode;
     NSString *_modifyWindowOriginalModelName;
     NSString *_modifyWindowOriginalModelDisplayName;
-    NSInteger _modifyBgSeq;
+    /* The changes of Create and Modify, one after another: none is lost or
+     * mixed with the next one, whatever window is opened meanwhile. */
+    dispatch_queue_t _writeQueue;
+    /* The address was typed in its own field, so it is used as it is, instead
+     * of the one made with the host, port and queue. */
+    BOOL      _createURITyped;
+    BOOL      _modifyURITyped;
     /* Tracks whether the printer was the system default when Modify opened.
      * Used to detect "was default → user unchecked" and select a new default. */
     BOOL      _modifyWindowWasDefault;
+    /* What the Modify controls gave on opening, to send only what changes. */
+    NSString     *_modifyInitialURI;
+    NSString     *_modifyInitialModel;
+    NSString     *_modifyInitialMedia;
+    NSDictionary *_modifyInitialOptions;
+    NSDictionary *_modifyDriverDefaults;  /* PPD keyword → its default */
 
-    /* keyword → NSPopUpButton map for the driver-option popups (Phase 3). */
+    /* keyword → NSPopUpButton map for the driver-option popups. */
     NSMutableDictionary *_modifyOptionPopups;
 }
 
@@ -148,8 +140,6 @@ NS_ASSUME_NONNULL_BEGIN
 /* ── ModifyPrinter.gorm IBActions ─────────────────────────────────── */
 
 - (IBAction)modifyProtocolPopupChanged:(id)sender;
-- (IBAction)modifyConnectionFieldChanged:(id)sender;
-- (IBAction)modifyPaperSizePopupChanged:(id)sender;
 - (IBAction)modifyModelPopupChanged:(id)sender;
 - (IBAction)modifyMakePopupChanged:(id)sender;
 - (IBAction)modifyResolutionPopupChanged:(id)sender;
@@ -160,13 +150,9 @@ NS_ASSUME_NONNULL_BEGIN
 /** Cancel — closes the Modify window without saving. */
 - (IBAction)cancelModifyPrinter:(id)sender;
 
-/** Apply — saves changes without closing the Modify window. */
-
 /** OK — applies changes and closes the Modify window. */
 - (IBAction)okModifyPrinter:(id)sender;
 
-- (IBAction)showModifiedPrinterQueue:(id)sender;
-
+@end
 
 NS_ASSUME_NONNULL_END
-@end

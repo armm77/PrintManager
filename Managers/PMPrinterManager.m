@@ -13,47 +13,33 @@
 #import "PMCUPSClient.h"
 #import "PMPrinterManagerDelegate.h"
 #import "../Models/PMPrinter.h"
-#import "../Models/PMDevice.h"
-#import "../Models/PMMemory.h"
 #import "../Models/PMErrorDomain.h"
+#import "../Helpers/printmanagerd/PMPlatform.h"
 #include <unistd.h>
 
 @implementation PMPrinterManager
 
 @synthesize delegate = _delegate;
 
-/* ── Private delegate helpers ────────────────────────────────────── */
+/* ── Private delegate helpers ──────────────────────────────────────
+ * The delegate updates windows, which only the main thread may do, while
+ * the write operations are usually called from a background queue. */
 
 - (void)notifyDelegateOperation:(NSString *)operation
                       succeeded:(BOOL)succeeded
                           error:(NSError *)error
 {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self notifyDelegateOperation:operation succeeded:succeeded error:error];
+        });
+        return;
+    }
     if (_delegate && [_delegate respondsToSelector:
             @selector(printerManager:didCompleteOperation:succeeded:error:)])
         [_delegate printerManager:self
              didCompleteOperation:operation
                         succeeded:succeeded
-                            error:error];
-}
-
-- (void)notifyDelegatePrintersUpdated:(NSArray *)printers error:(NSError *)error
-{
-    if (_delegate && [_delegate respondsToSelector:
-            @selector(printerManager:didUpdatePrinters:error:)])
-        [_delegate printerManager:self
-               didUpdatePrinters:printers
-                           error:error];
-}
-
-- (void)notifyDelegateDevicesUpdated:(NSArray *)devices
-                              models:(NSArray *)models
-                               error:(NSError *)error
-{
-    if (_delegate && [_delegate respondsToSelector:
-            @selector(printerManager:didUpdateDevices:models:error:)])
-        [_delegate printerManager:self
-                 didUpdateDevices:devices
-                           models:models
                             error:error];
 }
 
@@ -68,13 +54,6 @@
     return self;
 }
 
-/* ── PMWritableManager ───────────────────────────────────────────── */
-
-- (BOOL)writeOperationsEnabled
-{
-    /* The daemon (printmanagerd) is the privileged write backend. */
-    return YES;
-}
 
 /* ── Private helpers ─────────────────────────────────────────────── */
 
@@ -83,7 +62,7 @@
     return [NSError errorWithDomain:PMPrinterManagerErrorDomain
                                code:code
                            userInfo:[NSDictionary dictionaryWithObject:
-                               (description ? description : @"Unknown CUPS error")
+                               NSLocalizedString(description ? description : @"Unknown CUPS error", nil)
                                forKey:NSLocalizedDescriptionKey]];
 }
 
@@ -107,140 +86,6 @@
     return YES;
 }
 
-- (BOOL)ensureAdminOperationsAllowedWithError:(NSError **)error
-{
-    if ([self writeOperationsEnabled]) return YES;
-    /* Unreachable in the daemon build (writeOperationsEnabled is always YES);
-     * kept as a defensive guard for the PMWritableManager contract. */
-    if (error) *error = [self errorWithCode:30
-        description:@"CUPS administrative operations are unavailable."];
-    return NO;
-}
-
-/* ── LISTING MODULE — migrated to PMCUPSClient ─────────────────
- *
- * BEFORE: lpstat -p -d -v -a -l  (1 subprocess, fragile text parsing)
- * NOW: cupsGetDests2()           (direct IPC, typed structs)
- *
- * Benefits:
- *   - No fork/exec
- *   - No locale-sensitive text parsing
- *   - All fields (state, uri, description, location, shared,
- *     accepting, default) in a single call
- * ────────────────────────────────────────────────────────────────── */
-
-- (NSArray *)availablePrintersWithError:(NSError **)error
-{
-    NSArray *printers = [[PMCUPSClient sharedClient] getPrintersWithError:error];
-
-    /* getPrintersWithError: returns nil only on connection failure,
-     * empty array when no printers are configured. */
-    if (!printers) {
-        /* Fallback message consistent with old error codes. */
-        if (error && !*error)
-            *error = [self errorWithCode:PMPrinterErrorLpstatNotFound
-                description:@"Cannot connect to CUPS daemon."];
-        printers = [NSArray array];
-    }
-
-    [self notifyDelegatePrintersUpdated:printers
-                                  error:(error ? *error : nil)];
-    return printers;
-}
-
-/* BEFORE: lpstat -d  (1 subprocess, text parsing)
- * NOW: cupsGetDests2() already returns is_default on each dest —
- *      we extract the name of the printer marked as default.          */
-
-- (NSString *)defaultPrinterNameWithError:(NSError **)error
-{
-    NSArray *printers = [[PMCUPSClient sharedClient] getPrintersWithError:error];
-    for (PMPrinter *p in printers) {
-        if ([p isDefaultPrinter]) return [p name];
-    }
-    return nil;
-}
-
-/* BEFORE: lpinfo -v  (1 subprocess, text parsing)
- * NOW: IPP_OP_CUPS_GET_DEVICES via PMCUPSClient (direct IPC)
- *
- * The public signature is synchronous to keep compatibility with
- * PMPrinterFormController, which calls this method from a background thread.
- * Internally we block until the completion block returns.              */
-
-- (NSArray *)availableDevicesWithError:(NSError **)error
-{
-    /* MUST be called from a background thread — loadDevicesWithCompletion:
-     * always delivers its completion block on the main thread.  Blocking
-     * the main thread here with a semaphore would deadlock. */
-    NSAssert(![NSThread isMainThread],
-             @"availableDevicesWithError: must not be called from the main thread");
-
-    __block NSArray  *result     = nil;
-    __block NSError  *blockError = nil;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-
-    [[PMCUPSClient sharedClient] loadDevicesWithCompletion:
-        ^(NSArray *devices, NSError *err) {
-            result     = devices;
-            blockError = err;
-            dispatch_semaphore_signal(sem);
-        }];
-
-    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
-#if !__has_feature(objc_arc)
-    dispatch_release(sem);
-#endif
-    if (error && blockError) *error = blockError;
-    return result ? result : [NSArray array];
-}
-
-/* BEFORE: lpinfo -m  (1 subprocess, 3-15 s wait)
- * NOW: IPP_OP_CUPS_GET_PPDS via PMCUPSClient with in-memory cache
- *
- * The synchronous signature is kept for compatibility with the existing
- * background thread in PMPrinterFormController._backgroundLoadCreatePrinterData.
- * The cache makes the second call (and later ones) instantaneous.     */
-
-- (NSArray *)availableDriverModelsWithError:(NSError **)error
-{
-    /* MUST be called from a background thread — loadModelsProgressively:
-     * always delivers its completion block on the main thread.  Blocking
-     * the main thread here with a semaphore would deadlock. */
-    NSAssert(![NSThread isMainThread],
-             @"availableDriverModelsWithError: must not be called from the main thread");
-
-    __block NSArray  *result     = nil;
-    __block NSError  *blockError = nil;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-
-    [[PMCUPSClient sharedClient] loadModelsProgressively:nil
-        completion:^(NSArray *models, NSError *err, BOOL fromCache) {
-            result     = models;
-            blockError = err;
-            dispatch_semaphore_signal(sem);
-        }];
-
-    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
-#if !__has_feature(objc_arc)
-    dispatch_release(sem);
-#endif
-    if (error && blockError) *error = blockError;
-    return result ? result : [NSArray array];
-}
-
-/* ── Internal legacy methods removed ─────────────────────
- *
- * The following private methods are removed because their logic is
- * now consolidated in PMCUPSClient.getPrintersWithError:
- *
- *   -mergeDeviceURIsIntoPrinters:error:      (replaced by cupsGetDests2)
- *   -mergePrinterDetailsIntoPrinters:        (replaced by cupsGetDests2)
- *   -mergeAcceptingStatesIntoPrinters:       (replaced by cupsGetDests2)
- *
- * Not exposed in the header — safe to remove.
- * ────────────────────────────────────────────────────────────────── */
-
 /* ── Write operations ────────────────────────────────────────────── */
 
 - (BOOL)createPrinterWithName:(NSString *)name
@@ -250,7 +95,6 @@
            printerDescription:(NSString *)printerDescription
                         error:(NSError **)error
 {
-    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
 
     NSString *trimmedURI = [deviceURI stringByTrimmingCharactersInSet:
@@ -284,7 +128,6 @@
            printerDescription:(NSString *)printerDescription
                         error:(NSError **)error
 {
-    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
 
     NSString *trimmedURI = [deviceURI stringByTrimmingCharactersInSet:
@@ -308,7 +151,6 @@
 
 - (BOOL)deletePrinterWithName:(NSString *)name error:(NSError **)error
 {
-    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     BOOL ok = [_privilegedHelperClient deletePrinterWithName:name error:error];
     [self notifyDelegateOperation:
@@ -319,7 +161,6 @@
 
 - (BOOL)pausePrinterWithName:(NSString *)name error:(NSError **)error
 {
-    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     BOOL ok = [_privilegedHelperClient pausePrinterWithName:name error:error];
     [self notifyDelegateOperation:
@@ -330,7 +171,6 @@
 
 - (BOOL)resumePrinterWithName:(NSString *)name error:(NSError **)error
 {
-    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     BOOL ok = [_privilegedHelperClient resumePrinterWithName:name error:error];
     [self notifyDelegateOperation:
@@ -339,15 +179,8 @@
     return ok;
 }
 
-- (BOOL)setPrinterWithName:(NSString *)name enabled:(BOOL)enabled error:(NSError **)error
-{
-    if (enabled) return [self resumePrinterWithName:name error:error];
-    return [self pausePrinterWithName:name error:error];
-}
-
 - (BOOL)setPrinterWithName:(NSString *)name acceptingJobs:(BOOL)accepting error:(NSError **)error
 {
-    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     BOOL ok = [_privilegedHelperClient setPrinterWithName:name
                                            acceptingJobs:accepting
@@ -360,7 +193,6 @@
 
 - (BOOL)setPrinterWithName:(NSString *)name shared:(BOOL)shared error:(NSError **)error
 {
-    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     BOOL ok = [_privilegedHelperClient setPrinterWithName:name
                                                   shared:shared
@@ -373,7 +205,6 @@
 
 - (BOOL)setPrinterWithName:(NSString *)name paperSize:(NSString *)mediaFlag error:(NSError **)error
 {
-    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     if ([mediaFlag length] == 0) return YES;
     /* No dedicated wrapper for set-paper-size — use the generic dispatch. */
@@ -397,7 +228,6 @@
                    options:(NSDictionary *)options
                      error:(NSError **)error
 {
-    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     if (![options count]) return YES;   /* nothing to apply */
     BOOL ok = [_privilegedHelperClient setPrinterOptions:options
@@ -411,7 +241,6 @@
 
 - (BOOL)setDefaultPrinterWithName:(NSString *)name error:(NSError **)error
 {
-    if (![self ensureAdminOperationsAllowedWithError:error]) return NO;
     if (![self validatePrinterName:name error:error]) return NO;
     /* No dedicated wrapper for set-default — use the generic dispatch. */
     BOOL ok = [_privilegedHelperClient dispatchArguments:
@@ -454,14 +283,14 @@
 {
     NSArray *candidates = [NSArray arrayWithObjects:
         /* Fedora / RHEL */
-        @"/usr/share/cups/data/testprint",
-        @"/usr/share/cups/data/default-testpage.pdf",
+        @PM_CUPS_DATADIR "/data/testprint",
+        @PM_CUPS_DATADIR "/data/default-testpage.pdf",
         /* Debian / Ubuntu */
-        @"/usr/share/cups/data/testprint.ps",
-        @"/usr/share/cups/data/testprint.pdf",
+        @PM_CUPS_DATADIR "/data/testprint.ps",
+        @PM_CUPS_DATADIR "/data/testprint.pdf",
         /* Generic fallbacks */
-        @"/usr/share/cups/data/default-testpage.ps",
-        @"/usr/share/cups/data/default.ps",
+        @PM_CUPS_DATADIR "/data/default-testpage.ps",
+        @PM_CUPS_DATADIR "/data/default.ps",
         nil];
     NSFileManager *fm = [NSFileManager defaultManager];
     for (NSString *path in candidates) {
@@ -474,7 +303,6 @@
 
 - (BOOL)printTestPageForPrinter:(NSString *)name error:(NSError **)error
 {
-    /* ── TEST MODULE — cupsPrintFile2, no subprocesses ───────────── */
     if (![self validatePrinterName:name error:error]) return NO;
 
     NSString *testPage = [self firstExistingTestPagePathForPrinter:name];
@@ -499,13 +327,5 @@
 }
 
 /* ── Dealloc ─────────────────────────────────────────────────────── */
-
-- (void)dealloc
-{
-#if !__has_feature(objc_arc)
-    [_privilegedHelperClient release];
-    [super dealloc];
-#endif
-}
 
 @end

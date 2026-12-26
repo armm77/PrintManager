@@ -14,10 +14,8 @@
  * -[PMDaemonDispatcher dispatchRequest:]. See PMDaemonValidation.h for
  * the rationale (SO_PEERCRED answers "who", this answers "is it safe").
  *
- * The field rules below are ported from the legacy PrintManagerHelper.m
- * (PMValidPrinterName / PMValidURI / PMValidModel / …) and tightened:
- *   - the device-uri scheme whitelist is now ENFORCED on the daemon path
- *     (it was only in the helper, which the daemon does not link);
+ * The field rules:
+ *   - the device-uri scheme whitelist is now enforced here;
  *   - every string field rejects C0/C1 control characters, closing the
  *     "\n in media" lpoptions-injection vector;
  *   - every field is type-checked (a JSON object/number where a string is
@@ -93,33 +91,29 @@ static BOOL PMDVPrinterName(NSString *name, NSString **err)
     return YES;
 }
 
-static BOOL PMDVJobID(NSString *job, NSString **err)
-{
-    NSString *t = PMDVTrim(job);
-    if ([t length] == 0) { if (err) *err = @"'job' ID is required."; return NO; }
-    if ([t length] > 9)  { if (err) *err = @"Job ID is out of range."; return NO; }
-    if (!PMDVOnlyChars(t, @"0123456789")) {
-        if (err) *err = @"Job ID must be numeric."; return NO;
-    }
-    if ([t integerValue] <= 0) { if (err) *err = @"Job ID must be positive."; return NO; }
-    return YES;
-}
-
 /* device-uri: whitelist the backend scheme. The scheme decides which CUPS
  * backend executable runs, so an unlisted scheme (file:, pipe:, …) is the
- * entry point for the CUPS backend-abuse / remote-code class. */
+ * entry point for the CUPS backend-abuse / remote-code class.
+ *
+ * Only the scheme is compared, without "//": several backends report their
+ * devices without it (cups-pdf:/, hp:/usb/…, serial:/dev/ttyu0?baud=…,
+ * parallel:/dev/lpt0). */
 static BOOL PMDVDeviceURI(NSString *uri, NSString **err)
 {
     NSString *t = PMDVTrim(uri);
     if ([t length] == 0)   { if (err) *err = @"'uri' (device URI) is required."; return NO; }
     if ([t length] > 1023) { if (err) *err = @"Device URI is too long."; return NO; }
     if (PMDVHasControlChars(t)) { if (err) *err = @"Device URI contains control characters."; return NO; }
-    NSArray *schemes = @[ @"ipp://", @"ipps://", @"http://", @"https://",
-                          @"socket://", @"lpd://", @"usb://", @"dnssd://",
-                          @"smb://", @"serial://", @"parallel://",
-                          @"hp://", @"hpfax://" ];
-    for (NSString *s in schemes)
-        if ([t hasPrefix:s]) return YES;
+    NSArray *schemes = @[ @"ipp", @"ipps", @"http", @"https",
+                          @"socket", @"lpd", @"usb", @"dnssd",
+                          @"smb", @"serial", @"parallel",
+                          @"hp", @"hpfax", @"cups-pdf",
+                          @"gutenprint52+usb", @"gutenprint53+usb" ];
+    NSRange colon = [t rangeOfString:@":"];
+    if (colon.location != NSNotFound
+        && [schemes containsObject:
+               [[t substringToIndex:colon.location] lowercaseString]])
+        return YES;
     if (err) *err = @"Unsupported or unsafe device URI scheme.";
     return NO;
 }
@@ -129,14 +123,15 @@ static BOOL PMDVModel(NSString *model, NSString **err)
     NSString *t = PMDVTrim(model);
     if ([t length] == 0) return YES;            /* optional */
     if ([t length] > 1023) { if (err) *err = @"Printer model is too long."; return NO; }
-    /* Catalog entries may be tab-separated; the ppd-name is field 0. */
-    if ([t rangeOfString:@"\t"].location != NSNotFound)
-        t = PMDVTrim([[t componentsSeparatedByString:@"\t"] objectAtIndex:0]);
-    /* A ppd-name legitimately contains ':' and '/' (gutenprint.5.3://… ,
-     * drv:///…), so only reject the IPP/lpoptions injection characters. */
-    if ([t rangeOfCharacterFromSet:
-         [NSCharacterSet characterSetWithCharactersInString:@"\n\r;"]].location
-         != NSNotFound) {
+    /* Catalog entries may be tab-separated: ppd-name, make, make-and-model.
+     * All of them reach CUPS, so all are checked. A ppd-name legitimately
+     * contains ':' and '/' (gutenprint.5.3://… , drv:///…); only control
+     * characters are rejected, and ';' in the ppd-name. */
+    NSArray *fields = [t componentsSeparatedByString:@"\t"];
+    BOOL bad = [[fields objectAtIndex:0] rangeOfString:@";"].location != NSNotFound;
+    for (NSString *field in fields)
+        if (PMDVHasControlChars(field)) bad = YES;
+    if (bad) {
         if (err) *err = @"Printer model contains unsupported characters.";
         return NO;
     }
@@ -195,40 +190,6 @@ static BOOL PMDVPPDKeys(NSString *keys, NSString **err)
     return YES;
 }
 
-static BOOL PMDVTestPageFile(NSString *file, NSString **err)
-{
-    NSString *t = PMDVTrim(file);
-    if ([t length] == 0) { if (err) *err = @"'file' path is required for print-test-page."; return NO; }
-
-    /* Resolve '..' AND symlinks before the allow-list test, so a symlink
-     * planted in a world-writable allowed directory cannot redirect the
-     * print job to a secret file. The dispatcher must print THIS resolved
-     * path, not the raw input. */
-    NSString *resolved = [[t stringByStandardizingPath]
-                             stringByResolvingSymlinksInPath];
-
-    NSArray *allowed = @[ @"/tmp/printmanager-test-page",
-                          @"/var/tmp/printmanager-test-page",
-                          @"/usr/share/cups/data",
-                          @"/usr/local/share/cups/data" ];
-    BOOL ok = NO;
-    for (NSString *p in allowed) {
-        if ([resolved isEqualToString:p]) { ok = YES; break; }
-        NSString *dir = [p hasSuffix:@"/"] ? p : [p stringByAppendingString:@"/"];
-        if ([resolved hasPrefix:dir]) { ok = YES; break; }
-    }
-    if (!ok) { if (err) *err = @"Test page path is outside allowed locations."; return NO; }
-
-    NSFileManager *fm = [NSFileManager defaultManager];
-    BOOL isDir = NO;
-    if (![fm fileExistsAtPath:resolved isDirectory:&isDir] || isDir
-        || ![fm isReadableFileAtPath:resolved]) {
-        if (err) *err = @"Test page file not found or unreadable.";
-        return NO;
-    }
-    return YES;
-}
-
 /* ── entry point ────────────────────────────────────────────────── */
 
 BOOL PMDaemonValidateRequest(NSDictionary *req, NSString **err)
@@ -254,8 +215,6 @@ BOOL PMDaemonValidateRequest(NSDictionary *req, NSString **err)
 
     NSString *printer = PMDVParamString(req, PMDaemonKeyPrinter, err);
     if (printer == nil) return NO;
-    NSString *job = PMDVParamString(req, PMDaemonKeyJob, err);
-    if (job == nil) return NO;
 
     /* Actions that operate on a named printer. */
     NSArray *printerActions = @[
@@ -264,7 +223,7 @@ BOOL PMDaemonValidateRequest(NSDictionary *req, NSString **err)
         @PMDaemonActionResumePrinter, @PMDaemonActionAcceptJobs,
         @PMDaemonActionRejectJobs,    @PMDaemonActionSetShared,
         @PMDaemonActionSetPaperSize,  @PMDaemonActionSetDefault,
-        @PMDaemonActionReadPPD,       @PMDaemonActionPrintTestPage ];
+        @PMDaemonActionReadPPD ];
     if ([printerActions containsObject:action] && !PMDVPrinterName(printer, err))
         return NO;
 
@@ -286,6 +245,12 @@ BOOL PMDaemonValidateRequest(NSDictionary *req, NSString **err)
 
         NSString *desc = PMDVParamString(params, PMDaemonParamDescription, err);
         if (desc == nil || !PMDVUserText(desc, @"Printer description", 255, err)) return NO;
+
+        /* The dispatcher checks each keyword and choice of the options. */
+        id options = [params objectForKey:@PMDaemonParamOptions];
+        if (options != nil && ![options isKindOfClass:[NSDictionary class]]) {
+            if (err) *err = @"'options' must be a JSON object."; return NO;
+        }
         return YES;
     }
 
@@ -305,19 +270,6 @@ BOOL PMDaemonValidateRequest(NSDictionary *req, NSString **err)
         NSString *keys = PMDVParamString(params, PMDaemonParamKeys, err);
         if (keys == nil) return NO;
         return PMDVPPDKeys(keys, err);
-    }
-
-    if ([action isEqualToString:@PMDaemonActionPrintTestPage]) {
-        NSString *file = PMDVParamString(params, PMDaemonParamFile, err);
-        if (file == nil) return NO;
-        return PMDVTestPageFile(file, err);
-    }
-
-    if ([action isEqualToString:@PMDaemonActionDeleteJob] ||
-        [action isEqualToString:@PMDaemonActionHoldJob]   ||
-        [action isEqualToString:@PMDaemonActionResumeJob])
-    {
-        return PMDVJobID(job, err);
     }
 
     /* delete-printer / pause / resume / accept / reject / set-default:

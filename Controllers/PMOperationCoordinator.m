@@ -12,7 +12,6 @@
 #import <AppKit/AppKit.h>
 #import "../Managers/PMSecurityManager.h"
 #import "../Managers/PMAuditLogger.h"
-#import "../Models/PMMemory.h"
 
 @implementation PMOperationCoordinator
 
@@ -24,20 +23,8 @@
                              command:(NSString *)command
 {
     /* The daemon performs the real authorization (SO_PEERCRED / lpadmin)
-     * and validation. Here we only confirm the backend is available and
-     * record the audit entry; the operation itself follows immediately. */
-    if (![_securityManager writeOperationsEnabled]) {
-        [_auditLogger logOperation:operation
-                            target:target
-                           command:command
-                            status:@"blocked"
-                           message:@"Privileged write backend is unavailable."];
-        [self showMessage:NSLocalizedString(
-                @"Printer administration is unavailable on this system.",
-                @"Writes unavailable")
-                    title:NSLocalizedString(@"Security", @"Security title")];
-        return NO;
-    }
+     * and validation. Here we only record the audit
+     * entry; the operation itself follows immediately. */
 
     [_auditLogger logOperation:operation
                         target:target
@@ -45,6 +32,30 @@
                         status:@"authorized"
                        message:@"Operation dispatched to printmanagerd."];
     return YES;
+}
+
+- (void)recordResultOfOperation:(NSString *)operation
+                         target:(NSString *)target
+                        command:(NSString *)command
+                           done:(BOOL)done
+                       failures:(NSArray *)failures
+{
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self recordResultOfOperation:operation target:target
+                                  command:command done:done failures:failures];
+        });
+        return;
+    }
+    NSString *status = !done ? @"failed"
+                     : [failures count] > 0 ? @"partial" : @"success";
+    [_auditLogger logOperation:operation
+                        target:target
+                       command:command
+                        status:status
+                       message:[failures count] > 0
+                           ? [failures componentsJoinedByString:@"; "]
+                           : @"Operation completed."];
 }
 
 - (void)showOperationResultWithSuccessMessage:(NSString *)successMessage
@@ -128,12 +139,6 @@
     [NSApp runModalForWindow:win];
     [win orderOut:nil];
 
-#if !__has_feature(objc_arc)
-    [ok release];
-    [tv release];
-    [scroll release];
-    [win release];
-#endif
 }
 
 @end

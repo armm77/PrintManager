@@ -9,7 +9,6 @@
 */
 
 #import "PMPrinter.h"
-#import "PMMemory.h"
 
 @implementation PMPrinter
 
@@ -46,6 +45,7 @@
     copy.deviceURI          = _deviceURI;
     copy.location           = _location;
     copy.printerDescription = _printerDescription;
+    copy.makeAndModel       = _makeAndModel;
     copy.state              = _state;
     copy.stateMessage       = _stateMessage;
     copy.paperSize          = _paperSize;
@@ -68,21 +68,6 @@
 - (NSUInteger)hash
 {
     return [_name hash];
-}
-
-- (void)dealloc
-{
-#if !__has_feature(objc_arc)
-    [_name               release];
-    [_displayName        release];
-    [_deviceURI          release];
-    [_location           release];
-    [_printerDescription release];
-    [_state              release];
-    [_stateMessage       release];
-    [_paperSize          release];
-    [super dealloc];
-#endif
 }
 
 @end

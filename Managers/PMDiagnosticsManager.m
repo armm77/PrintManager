@@ -9,6 +9,7 @@
 */
 
 #import "PMDiagnosticsManager.h"
+#import "../Helpers/printmanagerd/PMDaemonProtocol.h"
 
 @implementation PMDiagnosticsManager
 
@@ -17,13 +18,15 @@
     if (![name length]) return nil;
 
     NSArray *paths = [NSArray arrayWithObjects:
+        /* First: FreeBSD has its own lp in /usr/bin, and CUPS goes here. */
+        @"/usr/local/bin",
+        @"/usr/local/sbin",
         @"/usr/bin",
         @"/usr/sbin",
         @"/bin",
         @"/sbin",
-        @"/usr/local/bin",
-        @"/usr/local/sbin",
         @"/usr/NextSpace/bin",
+        @"/usr/local/NextSpace/bin",
         @"/Developer/Tools",
         nil];
 
@@ -87,8 +90,8 @@
     [summary appendString:@"\nPrivileged backend (printmanagerd):\n"];
     {
         NSFileManager *fm = [NSFileManager defaultManager];
-        NSString *daemonPath = @"/usr/libexec/PrintManager/printmanagerd";
-        NSString *socketPath = @"/run/printmanager/cups.sock";
+        NSString *daemonPath = @PM_DAEMON_PATH;
+        NSString *socketPath = @PM_DAEMON_SOCKET_PATH;
         [summary appendFormat:@"daemon binary: %@: %@\n", daemonPath,
             [fm isExecutableFileAtPath:daemonPath] ? @"executable" : @"not installed"];
         [summary appendFormat:@"socket: %@: %@\n", socketPath,

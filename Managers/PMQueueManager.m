@@ -10,35 +10,30 @@
 
 #import "PMQueueManager.h"
 #import "PMCUPSClient.h"
-#import "PMPrivilegedHelperClient.h"
 #import "PMQueueManagerDelegate.h"
 #import "../Models/PMPrintJob.h"
-#import "../Models/PMMemory.h"
 #import "../Models/PMErrorDomain.h"
 
 @implementation PMQueueManager
 
 @synthesize delegate = _delegate;
 
-/* ── Private helpers ─────────────────────────────────────────────── */
-
-- (void)notifyDelegateJobsUpdated:(NSArray *)jobs
-                       forPrinter:(NSString *)printerName
-                            error:(NSError *)error
-{
-    if (_delegate && [_delegate respondsToSelector:
-            @selector(queueManager:didUpdateJobs:forPrinter:error:)])
-        [_delegate queueManager:self
-                didUpdateJobs:jobs
-                   forPrinter:printerName
-                        error:error];
-}
+/* ── Private helpers ───────────────────────────────────────────────
+ * The delegate updates windows, which only the main thread may do, while
+ * jobs are held and resumed from a background queue. */
 
 - (void)notifyDelegateOperation:(NSString *)operation
                           jobID:(NSString *)jobID
                       succeeded:(BOOL)succeeded
                           error:(NSError *)error
 {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self notifyDelegateOperation:operation jobID:jobID
+                                succeeded:succeeded error:error];
+        });
+        return;
+    }
     if (_delegate && [_delegate respondsToSelector:
             @selector(queueManager:didCompleteOperation:jobID:succeeded:error:)])
         [_delegate queueManager:self
@@ -53,28 +48,12 @@
     return [NSError errorWithDomain:PMQueueManagerErrorDomain
                                code:code
                            userInfo:[NSDictionary dictionaryWithObject:
-                               (description ? description : @"CUPS queue error")
+                               NSLocalizedString(description ? description : @"CUPS queue error", nil)
                                forKey:NSLocalizedDescriptionKey]];
 }
 
 /* ── Init ────────────────────────────────────────────────────────── */
 
-- (instancetype)init
-{
-    self = [super init];
-    if (self) {
-        _privilegedHelperClient = [[PMPrivilegedHelperClient alloc] init];
-    }
-    return self;
-}
-
-/* ── PMWritableManager ───────────────────────────────────────────── */
-
-- (BOOL)writeOperationsEnabled
-{
-    /* The daemon (printmanagerd) is the privileged write backend. */
-    return YES;
-}
 
 /* ── Validation ──────────────────────────────────────────────────── */
 
@@ -97,59 +76,14 @@
     return YES;
 }
 
-/* ── QUEUE MODULE — jobsForPrinter migrated to PMCUPSClient ─────────
- *
- * BEFORE: lpstat -o <printer>  (1 subprocess, incomplete parsing)
- *         Missing fields: real title, detailed state, date
- *
- * NOW: cupsGetJobs2()  (direct IPC, full cups_job_t structs)
- *      Available fields: id, dest, user, title, format, state,
- *                        size, priority, completed_time
- *
- * The public signature is synchronous — PMQueueController already calls
- * this method from a background thread via NSThread/GCD.
- * ────────────────────────────────────────────────────────────────── */
-
-- (NSArray *)jobsForPrinter:(NSString *)printerName
-                      error:(NSError * _Nullable * _Nullable)error
-{
-    NSArray *jobs = [[PMCUPSClient sharedClient]
-                     getJobsForPrinter:printerName error:error];
-
-    if (!jobs) {
-        if (error && !*error)
-            *error = [self errorWithCode:PMQueueErrorCommandNotFound
-                description:@"Cannot connect to CUPS daemon."];
-        jobs = [NSArray array];
-    }
-
-    [self notifyDelegateJobsUpdated:jobs
-                         forPrinter:(printerName ? printerName : @"")
-                              error:(error ? *error : nil)];
-    return jobs;
-}
-
-/* ── QUEUE MODULE — write ops migrated to PMCUPSClient ─────────────
- *
- * BEFORE: cancel <jobid>  /  lp -i <jobid> -H hold/resume
- *         Flow: app → NSTask → subprocess (1 fork per operation)
- *         (legacy helper path: app → NSTask → helper → subprocess — removed)
- *
- * NOW: IPP_OP_CANCEL_JOB / IPP_OP_HOLD_JOB / IPP_OP_RELEASE_JOB
- *      Flow: app → cupsDoRequest → cupsd socket (0 forks)
- *
- * These do not require root — any user can operate on their own jobs,
- * so they go straight to libcups without passing through the privilege
- * daemon.
- * ────────────────────────────────────────────────────────────────── */
+/* Any user can cancel, hold and resume their own jobs, so these go straight
+ * to CUPS, without printmanagerd. */
 
 - (BOOL)deleteJobWithID:(NSString *)jobID error:(NSError * _Nullable * _Nullable)error
 {
     if (![self validateJobID:jobID error:error]) return NO;
 
     NSInteger numericID = [jobID integerValue];
-
-
     BOOL ok = [[PMCUPSClient sharedClient] cancelJobWithID:numericID error:error];
     [self notifyDelegateOperation:
         NSLocalizedString(@"Delete Print Job", @"Privilege operation delete print job")
@@ -164,8 +98,6 @@
     if (![self validateJobID:jobID error:error]) return NO;
 
     NSInteger numericID = [jobID integerValue];
-
-
     BOOL ok = [[PMCUPSClient sharedClient] setJobID:numericID held:YES error:error];
     [self notifyDelegateOperation:
         NSLocalizedString(@"Hold Print Job", @"Privilege operation hold print job")
@@ -180,8 +112,6 @@
     if (![self validateJobID:jobID error:error]) return NO;
 
     NSInteger numericID = [jobID integerValue];
-
-
     BOOL ok = [[PMCUPSClient sharedClient] setJobID:numericID held:NO error:error];
     [self notifyDelegateOperation:
         NSLocalizedString(@"Resume Print Job", @"Privilege operation resume print job")

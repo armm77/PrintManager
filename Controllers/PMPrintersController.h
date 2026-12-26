@@ -35,9 +35,7 @@ NS_ASSUME_NONNULL_BEGIN
     IBOutlet NSWindow     *printersWindow;
     IBOutlet NSTableView  *printersTableView;
     IBOutlet NSTextField  *statusTextField;
-    IBOutlet NSTextField  *defaultPrinterTextField;
-    IBOutlet NSTextField  *deviceURITextField;
-    
+
     IBOutlet NSButton     *queueButton;
     IBOutlet NSButton     *createButton;
     IBOutlet NSButton     *modifyButton;
@@ -46,6 +44,9 @@ NS_ASSUME_NONNULL_BEGIN
     NSMutableArray        *_printers;
     NSTimer               *_refreshTimer;
     NSString              *_lastListSignature;
+    BOOL                   _isFetching;
+    BOOL                   _fetchAgain;
+    BOOL                   _alertIfFails;  /* and not only say it in the note */
 }
 
 /** Cached printer list — updated on every refresh. */
@@ -55,30 +56,15 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) PMPrinterManager       *printerManager;
 @property (nonatomic, assign) PMOperationCoordinator *operationCoordinator;
 @property (nonatomic, assign) PMSecurityManager      *securityManager;
-
-/** Called by the coordinator to open the window. */
-- (void)openWindowAfterLaunch:(id)sender;
 - (IBAction)showPrintersWindow:(id)sender;
 
-/** Auto-refresh timer — starts when window opens, stops when window closes. */
-- (void)startRefreshTimer;
-- (void)stopRefreshTimer;
-
-/** Background fetch — called by timer only, never blocks the UI. */
-- (void)_applyBackgroundFetchResult:(NSArray *)printers;
-
-/** Content fingerprint used to detect whether the visible list changed. */
-- (NSString *)listSignatureForPrinters:(NSArray *)printers;
 
 /** Returns the currently selected PMPrinter, or nil. */
 - (PMPrinter *)selectedPrinter;
 
-/** Reload the printer list from CUPS. */
+/** Reload the printer list from CUPS in the background, with an alert if it
+ *  does not answer. */
 - (IBAction)refreshPrinters:(nullable id)sender;
-- (void)preloadButtonImages;
-
-/** Enable or disable toolbar buttons based on selection and write access. */
-- (void)setAdministrativeButtonsEnabled:(BOOL)enabled;
 
 /** IBActions wired in Printers.gorm. */
 - (IBAction)queuePrinter:(id)sender;
@@ -87,6 +73,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (IBAction)printTestPage:(id)sender;
 
 
+@end
 
 NS_ASSUME_NONNULL_END
-@end

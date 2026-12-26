@@ -10,16 +10,17 @@
 
 #import "PMPrinterFormController.h"
 #import "PMOperationCoordinator.h"
+#import "PMLocalization.h"
 #import "PMPrintersController.h"
 #import "../Managers/PMPrinterManager.h"
 #import "../Managers/PMCUPSClient.h"
 #import "../Models/PMPrinter.h"
-#import "../Models/PMDevice.h"
-#import "../Models/PMMemory.h"
+
 #include <dispatch/dispatch.h>
 #include <stdint.h>
 #include <cups/cups.h>
 #import "../Models/PMPaperSize.h"
+#import "../Helpers/printmanagerd/PMPlatform.h"
 
 
 /* ── PM_HARDCODED_MODELS ─────────────────────────────────────────────────
@@ -85,21 +86,11 @@ static NSArray *PMBuiltinModelCatalog(void)
 /* ── PMModelCatalog ───────────────────────────────────────────────────
  * Returns the model catalog for the Create/Modify driver popup.
  *
- * Caching strategy (eliminates the 30-second IPP_OP_CUPS_GET_PPDS wait
- * that existed before the hardcoded list was introduced):
- *
- *   1. Hot path  — disk cache valid (< 24 h old):
- *                  read JSON from ~/.cache/printmanager/ppd-catalog.json,
- *                  return immediately.
- *
- *   2. Warm path — cache absent or expired:
- *                  return built-in list immediately (no UI delay),
- *                  launch IPP_OP_CUPS_GET_PPDS in background,
- *                  write result to disk cache when complete.
- *                  Next call within the same process returns the fresh list.
- *
- *   3. Cold path — cupsd unreachable:
- *                  return built-in list (same as before this fix).
+ * The list is kept in memory and in ~/.cache/printmanager/ppd-catalog.json.
+ * CUPS takes up to 30 s to give it, so nobody waits for it: when there is
+ * none, or it is older than 24 h, what there is is returned (the built-in
+ * list if nothing) and a new one is asked for in the background. If that
+ * fails, the next call tries again.
  *
  * JSON format: array of "key\tMake\tDisplayName" strings — identical to
  * the tab-separated format used by the rest of the codebase.
@@ -117,16 +108,6 @@ static NSString *PMCatalogCachePath(void)
                                                attributes:nil
                                                     error:nil];
     return [cache stringByAppendingPathComponent:PM_CATALOG_CACHE_FILENAME];
-}
-
-static BOOL PMCatalogCacheIsValid(NSString *path)
-{
-    NSDictionary *attrs = [[NSFileManager defaultManager]
-                           fileAttributesAtPath:path traverseLink:YES];
-    if (!attrs) return NO;
-    NSDate *modified = [attrs objectForKey:NSFileModificationDate];
-    if (!modified) return NO;
-    return (-[modified timeIntervalSinceNow] < PM_CATALOG_CACHE_TTL_SECONDS);
 }
 
 static NSArray *PMCatalogReadFromDisk(NSString *path)
@@ -168,88 +149,61 @@ static void PMCatalogWriteToDisk(NSArray *catalog, NSString *path)
     [json writeToFile:tmp atomically:NO encoding:NSUTF8StringEncoding error:nil];
     [fm removeItemAtPath:path error:nil];          /* ignore: may not exist */
     [fm moveItemAtPath:tmp toPath:path error:nil];
-#if !__has_feature(objc_arc)
-    [json release];
-#endif
 }
 
-/* In-process cache — updated by the background refresh */
-static NSArray       *sDiskCatalog     = nil;
-static dispatch_once_t sDiskCatalogOnce;
-static BOOL           sRefreshLaunched = NO;
-static NSLock        *sCatalogLock     = nil;
+/* The list in memory, when it was got, and whether another one is on its way.
+ * Used from the main thread and from the background: always with the lock. */
+static NSArray *sCatalog        = nil;
+static NSDate  *sCatalogDate    = nil;
+static BOOL     sCatalogLoading = NO;
 
-static void PMCatalogLaunchBackgroundRefresh(NSString *cachePath)
+static NSLock *PMCatalogLock(void)
+{
+    static NSLock *sLock = nil;
+    static dispatch_once_t sOnce;
+    dispatch_once(&sOnce, ^{ sLock = [[NSLock alloc] init]; });
+    return sLock;
+}
+
+static void PMCatalogRefresh(NSString *cachePath)
 {
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
-        /* IPP_OP_CUPS_GET_PPDS — may take 5–30 s on first call */
         NSArray *fresh = [[PMCUPSClient sharedClient] getPPDListWithError:nil];
-        if ([fresh count] > 0) {
-            PMCatalogWriteToDisk(fresh, cachePath);
-            /* Update in-process cache under lock.
-             * MRC: retain the new value before releasing the old one. */
-            [sCatalogLock lock];
-#if !__has_feature(objc_arc)
-            [fresh retain];
-            [sDiskCatalog release];
-#endif
-            sDiskCatalog = fresh;
-            [sCatalogLock unlock];
-#ifdef DEBUG
-            NSLog(@"[PMModelCatalog] background refresh: %lu PPDs cached",
-                  (unsigned long)[fresh count]);
-#endif
+        if (fresh) PMCatalogWriteToDisk(fresh, cachePath);
+
+        [PMCatalogLock() lock];
+        if (fresh) {
+            sCatalog     = fresh;
+            sCatalogDate = [NSDate date];
         }
+        sCatalogLoading = NO;
+        [PMCatalogLock() unlock];
     });
 }
 
 static NSArray *PMModelCatalog(void)
 {
-    /* Initialize the lock once */
-    dispatch_once(&sDiskCatalogOnce, ^{
-        sCatalogLock = [[NSLock alloc] init];
-    });
-
     NSString *cachePath = PMCatalogCachePath();
 
-    /* Fast path: return in-process cache if already loaded this session */
-    [sCatalogLock lock];
-    NSArray *cached = sDiskCatalog;
-    [sCatalogLock unlock];
-    if (cached) return cached;
-
-    /* Warm path: try disk cache */
-    if (PMCatalogCacheIsValid(cachePath)) {
-        NSArray *fromDisk = PMCatalogReadFromDisk(cachePath);
-        if ([fromDisk count] > 0) {
-            [sCatalogLock lock];
-#if !__has_feature(objc_arc)
-            [fromDisk retain];
-            [sDiskCatalog release];
-#endif
-            sDiskCatalog = fromDisk;
-            [sCatalogLock unlock];
-#ifdef DEBUG
-            NSLog(@"[PMModelCatalog] loaded %lu PPDs from disk cache",
-                  (unsigned long)[fromDisk count]);
-#endif
-            return fromDisk;
+    [PMCatalogLock() lock];
+    if (!sCatalog) {
+        NSArray *saved = PMCatalogReadFromDisk(cachePath);
+        if ([saved count] > 0) {
+            sCatalog     = saved;
+            sCatalogDate = [[[NSFileManager defaultManager]
+                attributesOfItemAtPath:cachePath error:NULL] fileModificationDate];
         }
     }
+    NSArray *catalog = sCatalog;
+    BOOL refresh = !sCatalogLoading
+        && (!sCatalogDate
+            || -[sCatalogDate timeIntervalSinceNow] >= PM_CATALOG_CACHE_TTL_SECONDS);
+    if (refresh) sCatalogLoading = YES;
+    [PMCatalogLock() unlock];
 
-    /* Cold path: cache absent, expired, or unreadable — return built-in
-     * immediately and refresh in background (no UI delay). */
-    [sCatalogLock lock];
-    BOOL alreadyLaunched = sRefreshLaunched;
-    if (!alreadyLaunched) sRefreshLaunched = YES;
-    [sCatalogLock unlock];
-
-    if (!alreadyLaunched)
-        PMCatalogLaunchBackgroundRefresh(cachePath);
-
-    return PMBuiltinModelCatalog();
+    if (refresh) PMCatalogRefresh(cachePath);
+    return catalog ?: PMBuiltinModelCatalog();
 }
-
 
 
 /* Private method declarations */
@@ -259,17 +213,15 @@ static NSArray *PMModelCatalog(void)
                                 port:(NSString *)port
                                queue:(NSString *)queue
                        protocolIndex:(NSInteger)protocolIdx;
-- (void)_loadPaperSizesForPrinter:(nullable NSString *)printerName;
+
 - (void)_populatePaperSizePopup:(NSPopUpButton *)popup
                  currentKeyword:(NSString *)currentKeyword;
 - (NSString *)_paperKeywordFromPopup:(NSPopUpButton *)popup;
-- (void)selectModifyPaperSizeForPrinter:(NSString *)printerName
-                             cachedInfo:(nullable NSDictionary *)cachedInfo;
+
 - (void)_startModifyDriverLoadForPrinter:(NSString *)printerName
-                              cachedInfo:(nullable NSDictionary *)cachedInfo;
+                                    info:(NSDictionary *)info;
 - (void)_populateOptionsBoxWithPPDOptions:(NSArray *)ppdOptions;
 - (NSDictionary *)_collectSelectedOptions;
-- (NSDictionary *)_savedOptionValuesForPrinter:(NSString *)printer;
 @end
 
 
@@ -302,13 +254,15 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 {
     self = [super init];
     if (self) {
-        _availableDevices            = [[NSMutableArray alloc] init];
+
         _availableModels             = [[NSMutableArray alloc] init];
         _allAvailableModels          = [[NSArray alloc] init];
         _modifyAllAvailableModels    = [[NSArray alloc] init];
         _paperSizes = [PMPaperSize builtinPaperSizes];
         _modifyOptionPopups = [[NSMutableDictionary alloc] init];
-        _inCreateMode     = YES;
+        _writeQueue = dispatch_queue_create("com.printmanager.form.write",
+                                            DISPATCH_QUEUE_SERIAL);
+
     }
     return self;
 }
@@ -358,12 +312,19 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         }
     }
 
-    if (!result) {
-#ifdef DEBUG
-        NSLog(@"[PMPrinterFormController] loaded '%@' but window outlet '%@' is still nil.",
-              name,
-              [name hasPrefix:@"Create"] ? @"createPrinterWindow" : @"modifyWindow");
-#endif /* DEBUG */
+    PMLocalizeWindow(result);
+
+    /* The address follows these fields as they are typed. */
+    if ([name hasPrefix:@"Create"]) {
+        [createHostTextField      setDelegate:self];
+        [createPortTextField      setDelegate:self];
+        [createQueuePathTextField setDelegate:self];
+        [createDeviceURITextField setDelegate:self];
+    } else {
+        [modifyHostNameTextField  setDelegate:self];
+        [modifyPortTextField      setDelegate:self];
+        [modifyQueuePathTextField setDelegate:self];
+        [modifyURITextField       setDelegate:self];
     }
     return (result != nil);
 }
@@ -382,15 +343,13 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
 - (BOOL)isCurrentModelPlaceholderEntry:(NSString *)entry
 {
-    return [entry hasPrefix:@"__CURRENT_DRIVER__ "]
-        || [entry hasPrefix:@"__NO_DRIVER__ "];
+    return [entry hasPrefix:@"__CURRENT_DRIVER__ "];
 }
 
 - (NSString *)modelNameFromCUPSModelEntry:(NSString *)entry
 {
     if (![entry length]) return @"";
     if ([self isCurrentModelPlaceholderEntry:entry]) return @"";
-    if ([entry hasPrefix:@"__NO_DRIVER__ "]) return @"";
 
     /* Tab-separated format: "ppd-name\tppd-make\tppd-make-and-model"
      * field[0] is the ppd-name sent to lpadmin -m. */
@@ -416,9 +375,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     if ([self isCurrentModelPlaceholderEntry:entry])
         return [[entry substringFromIndex:[@"__CURRENT_DRIVER__ " length]]
             stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([entry hasPrefix:@"__NO_DRIVER__ "])
-        return [[entry substringFromIndex:[@"__NO_DRIVER__ " length]]
-            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 
     /* New tab-separated format: "ppd-name\tppd-make\tppd-make-and-model"
      * Display name is field[2] (ppd-make-and-model). */
@@ -441,40 +397,37 @@ static NSCharacterSet *sPrinterNameForbidden(void)
    Device URI helpers
    ═══════════════════════════════════════════════════════════════════ */
 
-- (NSString *)communicationKindFromDeviceURI:(NSString *)uri
-{
-    NSString *l = [[uri stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
-    if ([l hasPrefix:@"ipp://"] || [l hasPrefix:@"ipps://"]) return @"ipp";
-    if ([l hasPrefix:@"lpd://"])  return @"lpd";
-    if ([l hasPrefix:@"smb://"])  return @"smb";
-    if ([l hasPrefix:@"usb://"])  return @"usb";
-    return @"socket";
-}
-
-- (NSString *)communicationNameFromDeviceURI:(NSString *)uri
-{
-    NSString *kind = [self communicationKindFromDeviceURI:uri];
-    if ([kind isEqualToString:@"ipp"]) return @"Internet Printing Protocol - IPP";
-    if ([kind isEqualToString:@"lpd"]) return @"Line Printer Daemon - LPD";
-    if ([kind isEqualToString:@"smb"]) return @"Windows Printer via SMB";
-    if ([kind isEqualToString:@"usb"]) return @"USB Printer";
-    return @"AppSocket/HP JetDirect";
-}
-
-- (NSString *)hostNameFromDeviceURI:(NSString *)uri
+/* The "host:port" of an address, without user and password. */
+- (NSString *)hostAndPortFromDeviceURI:(NSString *)uri
 {
     uri = [uri stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSRange sr = [uri rangeOfString:@"://"];
     if (sr.location == NSNotFound) return @"";
-    NSString *after = [uri substringFromIndex:NSMaxRange(sr)];
-    if ([after hasPrefix:@"/"]) return @"";
-    NSRange slash = [after rangeOfString:@"/"];
-    NSString *auth = (slash.location == NSNotFound) ? after : [after substringToIndex:slash.location];
+    NSString *auth = [uri substringFromIndex:NSMaxRange(sr)];
+    NSRange slash = [auth rangeOfString:@"/"];
+    if (slash.location != NSNotFound) auth = [auth substringToIndex:slash.location];
     NSRange at = [auth rangeOfString:@"@" options:NSBackwardsSearch];
     if (at.location != NSNotFound && NSMaxRange(at) < [auth length])
         auth = [auth substringFromIndex:NSMaxRange(at)];
-    NSRange colon = [auth rangeOfString:@":" options:NSBackwardsSearch];
+    return auth;
+}
+
+/* The colon before the port. Those inside the brackets of an IPv6 address,
+ * as in "[fe80::1]:631", are part of the host. */
+- (NSRange)portColonInHostAndPort:(NSString *)auth
+{
+    NSRange colon   = [auth rangeOfString:@":" options:NSBackwardsSearch];
+    NSRange bracket = [auth rangeOfString:@"]" options:NSBackwardsSearch];
+    if (colon.location != NSNotFound && bracket.location != NSNotFound
+        && colon.location < bracket.location)
+        colon = NSMakeRange(NSNotFound, 0);
+    return colon;
+}
+
+- (NSString *)hostNameFromDeviceURI:(NSString *)uri
+{
+    NSString *auth  = [self hostAndPortFromDeviceURI:uri];
+    NSRange   colon = [self portColonInHostAndPort:auth];
     if (colon.location != NSNotFound) auth = [auth substringToIndex:colon.location];
     return [auth stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
@@ -482,15 +435,8 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 - (NSString *)portFromDeviceURI:(NSString *)uri
 {
     uri = [uri stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSRange sr = [uri rangeOfString:@"://"];
-    if (sr.location == NSNotFound) return @"";
-    NSString *after = [uri substringFromIndex:NSMaxRange(sr)];
-    NSRange slash = [after rangeOfString:@"/"];
-    NSString *auth = (slash.location == NSNotFound) ? after : [after substringToIndex:slash.location];
-    NSRange at = [auth rangeOfString:@"@" options:NSBackwardsSearch];
-    if (at.location != NSNotFound && NSMaxRange(at) < [auth length])
-        auth = [auth substringFromIndex:NSMaxRange(at)];
-    NSRange colon = [auth rangeOfString:@":" options:NSBackwardsSearch];
+    NSString *auth  = [self hostAndPortFromDeviceURI:uri];
+    NSRange   colon = [self portColonInHostAndPort:auth];
     if (colon.location != NSNotFound && NSMaxRange(colon) < [auth length])
         return [auth substringFromIndex:NSMaxRange(colon)];
     /* No explicit port — return protocol default */
@@ -533,6 +479,10 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 {
     if (![host length]) return @"";
 
+    /* An IPv6 address goes between brackets, or its colons look like a port. */
+    if ([[host componentsSeparatedByString:@":"] count] > 2 && ![host hasPrefix:@"["])
+        host = [NSString stringWithFormat:@"[%@]", host];
+
     switch (protocolIdx) {
         case 4: { /* Socket / HP JetDirect */
             NSString *p = ([port length] > 0) ? port : @"9100";
@@ -541,10 +491,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         case 3: { /* LPD */
             NSString *q = queue ? queue : @"";
             if ([q hasPrefix:@"/"]) q = [q substringFromIndex:1];
-            /* Strip IPP-style queues that slipped in from URI extraction */
-            if ([q rangeOfString:@"ipp"].location  != NSNotFound ||
-                [q rangeOfString:@"print"].location != NSNotFound)
-                q = @"";
+
             if ([q length] > 0)
                 return [NSString stringWithFormat:@"lpd://%@/%@", host, q];
             return [NSString stringWithFormat:@"lpd://%@/", host];
@@ -580,7 +527,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     NSString *port  = [self trimmedStringFromControl:createPortTextField];
     NSString *queue = [self trimmedStringFromControl:createQueuePathTextField];
 
-    if ([host length] == 0) return uri;
+    if ([host length] == 0 || (_createURITyped && [uri length] > 0)) return uri;
 
     /* Map Create popup title to shared protocol index (0=IPP 1=IPPS 2=HTTPS 3=LPD 4=Socket) */
     NSString *comm = @"";
@@ -605,6 +552,8 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     NSString *queue = [self trimmedStringFromControl:modifyQueuePathTextField];
     NSString *currentURI = [self trimmedStringFromControl:modifyURITextField];
 
+    if (_modifyURITyped && [currentURI length] > 0) return currentURI;
+
     /* Fallback: extract fields from the current URI when outlets are unconnected */
     if ([host length]  == 0 && [currentURI length] > 0)
         host  = [self hostNameFromDeviceURI:currentURI];
@@ -628,44 +577,14 @@ static NSCharacterSet *sPrinterNameForbidden(void)
                           protocolIndex:protocolIdx];
 }
 
-- (NSDictionary *)currentPrinterInfoForName:(NSString *)printerName
+/* What CUPS says about a printer; empty if it does not answer. It waits for
+ * CUPS, so it is not for the main thread. */
+- (NSDictionary *)printerInfoForName:(NSString *)printerName
 {
-    /* ── Short-lived cache (2 seconds) ───────────────────────────────
-     * Modify opens multiple calls in rapid succession (Phase1, Phase2a,
-     * selectModifyPaperSize). Cache the result for 2 s to avoid redundant
-     * cupsGetDests2 + IPP round-trips for the same printer.
-     * Cache is invalidated by invalidatePrinterInfoCache after any write. */
-    if ([printerName isEqualToString:_cachedPrinterInfoName] &&
-        _cachedPrinterInfo && _cachedPrinterInfoTime &&
-        [[NSDate date] timeIntervalSinceDate:_cachedPrinterInfoTime] < 2.0) {
-        return _cachedPrinterInfo;
-    }
-
-    /* ── Migrated to cupsGetDests2 — no subprocesses ─────────────────
-     *
-     *        + lpadmin -p name -q (subprocess 2, shared fallback)
-     *        + /etc/cups/printers.conf (direct read, fallback 2)
-     *
-     *        zero forks.  Returns description, location, device-uri
-     *        and printer-is-shared in a single call.
-     *
-     * ppdPath is still derived from the printer name since
-     * cupsGetDests2 does not expose the PPD's physical path.  The helper
-     * reads it as root from /etc/cups/ppd/ in Phase 2a.
-     * ────────────────────────────────────────────────────────────────── */
-    if (![printerName length]) return [NSDictionary dictionary];
-
-    NSError *err = nil;
-    NSArray *printers = [[PMCUPSClient sharedClient] getPrintersWithError:&err];
-    if (!printers) {
-        NSLog(@"[currentPrinterInfo] cupsGetDests2 failed: %@",
-              [err localizedDescription]);
-        return [NSDictionary dictionary];
-    }
-
+    PMCUPSClient *client = [PMCUPSClient sharedClient];
     NSMutableDictionary *info = [NSMutableDictionary dictionary];
 
-    for (PMPrinter *p in printers) {
+    for (PMPrinter *p in [client getPrintersWithError:nil]) {
         if (![[p name] isEqualToString:printerName]) continue;
 
         if ([[p printerDescription] length])
@@ -674,73 +593,24 @@ static NSCharacterSet *sPrinterNameForbidden(void)
             [info setObject:[p location]           forKey:@"location"];
         if ([[p deviceURI] length])
             [info setObject:[p deviceURI]          forKey:@"deviceURI"];
+        if ([[p makeAndModel] length])
+            [info setObject:[p makeAndModel]       forKey:@"makeAndModel"];
+        [info setObject:@([p isShared])            forKey:@"shared"];
+        [info setObject:@([p isDefaultPrinter])    forKey:@"isDefault"];
 
-        /* Shared state — directly from cupsGetDests2 */
-        [info setObject:[NSNumber numberWithBool:[p isShared]]      forKey:@"shared"];
+        NSString *paper = [client getDefaultPaperSizeForPrinter:printerName error:nil];
+        if (![paper length]) paper = [p paperSize];
+        if ([paper length]) [info setObject:paper  forKey:@"paperSize"];
 
-        /* Default printer — directly from d->is_default in cupsGetDests2.
-         * Eliminates the need to call defaultPrinterNameWithError: separately. */
-        [info setObject:[NSNumber numberWithBool:[p isDefaultPrinter]] forKey:@"isDefault"];
-
-        /* Paper size — set via lpadmin -o media=, authoritative from cupsd */
-        /* Paper size via IPP_OP_GET_PRINTER_ATTRIBUTES (media-default).
-         * Fallback to cupsGetDests2 value if IPP returns nothing. */
-        NSString *ippPaperSize = [[PMCUPSClient sharedClient]
-                                  getDefaultPaperSizeForPrinter:printerName error:nil];
-        if ([ippPaperSize length])
-            [info setObject:ippPaperSize forKey:@"paperSize"];
-        else if ([[p paperSize] length])
-            [info setObject:[p paperSize] forKey:@"paperSize"];
-
-        /* ppdPath — derived from printer name; physical file read by helper */
+        /* cupsGetDests2 does not give the PPD; printmanagerd reads it. */
         NSString *ppdPath = [NSString stringWithFormat:
-            @"/etc/cups/ppd/%@.ppd", printerName];
+            @PM_CUPS_CONFDIR "/ppd/%@.ppd", printerName];
         if ([[NSFileManager defaultManager] fileExistsAtPath:ppdPath])
             [info setObject:ppdPath forKey:@"ppdPath"];
-
         break;
     }
-
-#ifdef DEBUG
-    NSLog(@"[currentPrinterInfo] %@ → desc=%@ loc=%@ ppdPath=%@ shared=%@ paperSize=%@",
-          printerName,
-          [info objectForKey:@"description"],
-          [info objectForKey:@"location"],
-          [info objectForKey:@"ppdPath"],
-          [info objectForKey:@"shared"],
-          [info objectForKey:@"paperSize"] ?: @"(not set)");
-#endif /* DEBUG */
-
-    /* Update instance cache — invalidated after any write operation */
-    _cachedPrinterInfoName = [printerName copy];
-    _cachedPrinterInfo     = info;
-    _cachedPrinterInfoTime = [NSDate date];
     return info;
 }
-
-
-- (void)invalidatePrinterInfoCache
-{
-    _cachedPrinterInfoName = nil;
-    _cachedPrinterInfo     = nil;
-    _cachedPrinterInfoTime = nil;
-}
-
-- (NSString *)currentDeviceURIForPrinterName:(NSString *)printerName
-                                     fallbackURI:(NSString *)fallback
-{
-    if (![printerName length]) return ([fallback length] ? fallback : @"");
-
-    NSError *err = nil;
-    NSArray *printers = [[PMCUPSClient sharedClient] getPrintersWithError:&err];
-    for (PMPrinter *p in printers) {
-        if (![[p name] isEqualToString:printerName]) continue;
-        NSString *uri = [p deviceURI];
-        return ([uri length] > 0) ? uri : ([fallback length] ? fallback : @"");
-    }
-    return ([fallback length] ? fallback : @"");
-}
-
 
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -767,15 +637,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     [self resetCreatePrinterForm];
 }
 
-/* ── Dynamic Paper Size popup (Apple/GNOME approach: PPD → IPP → builtin) ── */
-
-- (void)_loadPaperSizesForPrinter:(NSString *)printerName
-{
-    NSArray *sizes = [[PMCUPSClient sharedClient]
-                      getPaperSizesForPrinter:(printerName ?: @"") error:nil];
-    if (![sizes count]) sizes = [PMPaperSize builtinPaperSizes];
-    _paperSizes = sizes;
-}
 
 - (void)_populatePaperSizePopup:(NSPopUpButton *)popup
                  currentKeyword:(NSString *)currentKeyword
@@ -814,7 +675,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
 - (void)resetCreatePrinterForm
 {
-    _inCreateMode = YES;
+    _createURITyped = NO;
     [createPrinterWindow setTitle:
         NSLocalizedString(@"Create New Printer", @"Create printer window title")];
 
@@ -842,72 +703,8 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     /* Apply port/queue defaults for IPP (index 0) */
     [self applyCreateProtocolDefaultsKeepingHost:YES];
 
-    /* Model popup — loading placeholder, then load in background */
-    if ([createModelPopupButton respondsToSelector:@selector(removeAllItems)]) {
-        [createModelPopupButton removeAllItems];
-        [createModelPopupButton addItemWithTitle:
-            NSLocalizedString(@"Loading drivers...", @"Create model popup loading")];
-        if ([createModelPopupButton respondsToSelector:@selector(setEnabled:)])
-            [createModelPopupButton setEnabled:NO];
-    }
-    [self updateApplyButtonState];
-
-    [self _startCreatePrinterDataLoad];
+    [self updateCreatePrinterWindowWithModels:PMModelCatalog()];
 }
-
-/* ── _startCreatePrinterDataLoad ─────────────────────────
- *
- *   - Loaded devices and models serially on an NSThread
- *   - models blocked 3-15 s, the UI showed "Loading drivers..."
- *     with no intermediate update
- *   - A second "Refresh" button relaunched the whole thread from scratch
- *
- *   - Devices: dispatch_async → loadDevicesWithCompletion: (async, completion on main)
- *   - Models:  loadModelsProgressively:completion:
- *       · If cache valid → full popup INSTANTLY (fromCache=YES)
- *       · If no cache → popup fills in batches of 25 as they
- *         arrive from cupsd (user sees drivers appear progressively)
- *       · Cache TTL 300 s → second open = always instant
- *   - _inCreateMode guard: if the user closed the window before the
- *     result arrives, it is silently discarded
- * ────────────────────────────────────────────────────────────────── */
-
-- (void)_startCreatePrinterDataLoad
-{
-    /* ── Option A: hardcoded catalog — zero IPC, instantaneous ──────────
-     *
-     * IPP_OP_CUPS_GET_PPDS takes 30+ seconds on this system because CUPS
-     * scans the entire PPD tree to build the response.  Since the installed
-     * PPD set is known and stable (41 models, 11 makes), we use a static
-     * catalog defined in PMModelCatalog() above.
-     *
-     * If new PPDs are installed, update PMModelCatalog() and
-     * recompile.  The CUPS cache path is still available via
-     * [[PMCUPSClient sharedClient] loadModelsProgressively:nil completion:]
-     * for future use.
-     * ──────────────────────────────────────────────────────────────── */
-
-    /* ── Devices (still async — URI list changes per network) ── */
-    [[PMCUPSClient sharedClient] loadDevicesWithCompletion:
-        ^(NSArray *devices, NSError *err) {
-            if (!self->_inCreateMode) return;
-            [self->_availableDevices removeAllObjects];
-            if (devices) [self->_availableDevices addObjectsFromArray:devices];
-            [self refreshCreatePrinterDeviceURI];
-#ifdef DEBUG
-            if (err) NSLog(@"[PMPrinterFormController] devices error: %@",
-                           [err localizedDescription]);
-#endif /* DEBUG */
-        }];
-
-    /* ── Models: populate from hardcoded catalog synchronously ── */
-    [self updateCreatePrinterWindowWithDevices:nil
-                                       models:PMModelCatalog()
-                                        error:nil];
-}
-
-/* _backgroundLoadCreatePrinterData and _applyCreatePrinterData: removed.
- * Their logic now lives in _startCreatePrinterDataLoad above. */
 
 - (void)setupCreatePrinterWindowControls
 {
@@ -966,47 +763,20 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     [self refreshCreatePrinterDeviceURI];
 }
 
-- (void)refreshCurrentDeviceURI
-{
-    if (_inCreateMode) {
-        NSString *uri = [self createWindowDeviceURI];
-        if (createDeviceURITextField)
-            [createDeviceURITextField setStringValue:(uri ? uri : @"")];
-    } else {
-        NSString *uri = [self deviceURIFromModifyWindowControls];
-        if ([uri length] > 0 && modifyURITextField)
-            [modifyURITextField setStringValue:uri];
-    }
-}
 
 - (void)refreshCreatePrinterDeviceURI
 {
-    _inCreateMode = YES;
-    [self refreshCurrentDeviceURI];
-}
-
-- (NSString *)createWindowModelName
-{
-    if (createModelPopupButton && [_availableModels count] > 0) {
-        NSInteger idx = [createModelPopupButton indexOfSelectedItem];
-        if (idx >= 0 && idx < (NSInteger)[_availableModels count])
-            return [self modelNameFromCUPSModelEntry:
-                [_availableModels objectAtIndex:(NSUInteger)idx]];
-    }
-    return @"";
+    [createDeviceURITextField setStringValue:[self createWindowDeviceURI]];
 }
 
 /** Returns the full tab-separated catalog entry for the selected Create model.
  *  Format: "ppd-name\tppd-make\tppd-make-and-model"
- *  The helper uses field[2] to set printer-make-and-model in CUPS. */
+ *  field[2] is the printer-make-and-model of CUPS. */
 - (NSString *)createWindowModelEntry
 {
-    if (createModelPopupButton && [_availableModels count] > 0) {
-        NSInteger idx = [createModelPopupButton indexOfSelectedItem];
-        if (idx >= 0 && idx < (NSInteger)[_availableModels count])
-            return [_availableModels objectAtIndex:(NSUInteger)idx];
-    }
-    return @"";
+    NSInteger idx = [createModelPopupButton indexOfSelectedItem];
+    if (idx < 0 || idx >= (NSInteger)[_createModels count]) return @"";
+    return [_createModels objectAtIndex:(NSUInteger)idx];
 }
 
 /** Normalizes a device URI for duplicate comparison.
@@ -1053,12 +823,15 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     }
 
     /* ── Host validation ──────────────────────────────────────────────
-     * Required for all protocols except raw/file queues.
+     * Required for the network protocols; an address such as "usb://…" is
+     * typed in its own field and has none.
      * Allowed chars: letters, digits, dot, hyphen, underscore, IPv6 brackets. */
     NSString *host = [self trimmedStringFromControl:createHostTextField];
-    BOOL isRawQueue = ([uri isEqualToString:@"raw"] ||
-                       [uri rangeOfString:@"file://"].location != NSNotFound);
-    if (!isRawQueue && [host length] == 0) {
+    NSString *scheme = [[[uri componentsSeparatedByString:@":"] objectAtIndex:0]
+                           lowercaseString];
+    BOOL network = [@[ @"ipp", @"ipps", @"http", @"https", @"lpd", @"socket" ]
+                       containsObject:scheme];
+    if (network && [[self hostNameFromDeviceURI:uri] length] == 0) {
         if (message) *message = NSLocalizedString(
             @"Host address is required. Enter an IP address or hostname.",
             @"Host required validation error");
@@ -1121,42 +894,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     return YES;
 }
 
-- (void)updateApplyButtonState
-{
-    NSButton *applyButton = _inCreateMode ? createApplyButton : modifyApplyButton;
-    if (!applyButton) return;
-    if (![_printerManager writeOperationsEnabled]) {
-        [applyButton setEnabled:NO]; return;
-    }
-    NSString *msg = nil;
-    BOOL valid = _inCreateMode
-        ? [self validateCreatePrinterWindowInputWithErrorMessage:&msg]
-        : [self validateModifyWindowInputWithErrorMessage:&msg];
-    [applyButton setEnabled:valid];
-}
-
-- (void)updateCreateApplyButtonState
-{
-    _inCreateMode = YES;
-    [self updateApplyButtonState];
-}
-
-- (void)updateModifyApplyButtonState
-{
-    _inCreateMode = NO;
-    [self updateApplyButtonState];
-}
-
-- (void)updateCreatePrinterWindowFromSelection
-{
-    if (!_inCreateMode) return;
-    /* Only refresh URI — do NOT call updateCreateApplyButtonState here to
-     * avoid chained validate→invertedSet→malloc cascade when called from
-     * _filterModelsForMake: completion which already calls updateCreateApplyButtonState
-     * explicitly after this method returns. */
-    [self refreshCreatePrinterDeviceURI];
-}
-
 /* ── Option A+B — Make popup + Search field ──────────────────
  *
  * Flow:
@@ -1199,12 +936,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     NSArray *makes = [[makesSet allObjects]
         sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
 
-#ifdef DEBUG
-    NSLog(@"[PMPrinterFormController] _populateMakePopup: %lu models → %lu makes: %@",
-          (unsigned long)[_allAvailableModels count],
-          (unsigned long)[makes count],
-          makes);
-#endif /* DEBUG */
 
     [createMakePopupButton removeAllItems];
     [createMakePopupButton addItemWithTitle:
@@ -1218,19 +949,13 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
 /** Filters _allAvailableModels by make, fills createModelPopupButton.
  *  Search field removed — filtering by make only. */
-- (void)_filterModelsForMake:(NSString *)make search:(NSString *)search
+- (void)_filterModelsForMake:(NSString *)make
 {
-    (void)search; /* search field removed from GORM */
-    if (!make || ![make isKindOfClass:[NSString class]]) make = @"";
     NSString *trimMake   = [make   stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSString *trimSearch = [search stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-
     BOOL allMakes  = ([trimMake length] == 0 ||
                       [trimMake isEqualToString:
                           NSLocalizedString(@"All", @"Make popup all makes item")]);
-    BOOL hasSearch = ([trimSearch length] > 0);
 
     NSMutableArray *filtered = [NSMutableArray array];
     for (NSString *entry in _allAvailableModels) {
@@ -1238,11 +963,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
             [[self makeFromModelEntry:entry] caseInsensitiveCompare:trimMake]
                 != NSOrderedSame)
             continue;
-        if (hasSearch &&
-            [[self displayNameForCUPSModelEntry:entry]
-                rangeOfString:trimSearch
-                      options:NSCaseInsensitiveSearch].location == NSNotFound)
-            continue;
+
         [filtered addObject:entry];
     }
 
@@ -1268,92 +989,41 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         [createModelPopupButton setEnabled:YES];
     }
 
-    /* _availableModels reflects the visible subset so that
-     * createModelPopupChanged: maps index → entry correctly. */
-    [_availableModels removeAllObjects];
-    [_availableModels addObjectsFromArray:filtered];
+    /* What the popup shows, in its order: createWindowModelEntry uses it. */
+    _createModels = filtered;
 }
 
-- (void)updateCreatePrinterWindowWithDevices:(NSArray *)devices
-                                     models:(NSArray *)models
-                                      error:(NSError *)error
+- (void)updateCreatePrinterWindowWithModels:(NSArray *)models
 {
-    NSAssert([NSThread isMainThread], @"Must be called on main thread");
-
-    [_availableDevices removeAllObjects];
-    if (devices) [_availableDevices addObjectsFromArray:devices];
-
-    /* Snapshot immutable copy — never mutated after this point.
-     * _filterModelsForMake: iterates this array; keeping it immutable
-     * prevents concurrent mutation crashes. */
-    _allAvailableModels = models ? [NSArray arrayWithArray:models] : [NSArray array];
-
-    [_availableModels removeAllObjects];
-    if (models) [_availableModels addObjectsFromArray:models];
-
-    if (error || [models count] == 0) {
-        if ([createModelPopupButton respondsToSelector:@selector(removeAllItems)]) {
-            [createModelPopupButton removeAllItems];
-            [createModelPopupButton addItemWithTitle:
-                NSLocalizedString(@"No drivers available", @"Model popup no drivers")];
-            [createModelPopupButton setEnabled:NO];
-        }
-        [self refreshCreatePrinterDeviceURI];
-        [self updateCreateApplyButtonState];
-        return;
-    }
-
+    _allAvailableModels = [NSArray arrayWithArray:models];
     [self _populateMakePopup];
-
-    NSString *selectedMake = (createMakePopupButton && [createMakePopupButton selectedItem])
-        ? [[createMakePopupButton selectedItem] title] : @"";
-    [self _filterModelsForMake:selectedMake search:@""];
-
-    /* Single UI update at the end — not inside _filterModelsForMake. */
+    [self _filterModelsForMake:[[createMakePopupButton selectedItem] title] ?: @""];
     [self refreshCreatePrinterDeviceURI];
-    [self updateCreateApplyButtonState];
 }
 
 - (IBAction)makePopupChanged:(id)sender
 {
-    NSString *make = (createMakePopupButton && [createMakePopupButton selectedItem])
-        ? [[createMakePopupButton selectedItem] title] : @"";
-    [self _filterModelsForMake:make search:@""];
-    [self refreshCreatePrinterDeviceURI];
-    [self updateCreateApplyButtonState];
-
+    [self _filterModelsForMake:[[createMakePopupButton selectedItem] title] ?: @""];
 }
 
 - (IBAction)protocolPopupChanged:(id)sender
 {
-    if (_inCreateMode) {
-        /* Save current index BEFORE any rebuild */
-        NSInteger idx = [createProtocolPopupButton indexOfSelectedItem];
-
-        /* Update dependent fields (port, queue path) */
-        [self applyCreateProtocolDefaultsKeepingHost:YES];
-
-        /* Restore the selection by index — selectItemAtIndex: is reliable in GNUstep */
-        if (idx >= 0 && idx < [createProtocolPopupButton numberOfItems])
-            [createProtocolPopupButton selectItemAtIndex:idx];
-    } else {
-        [self updateModifyWindowURIFromConnectionFields];
-    }
-    [self refreshCurrentDeviceURI];
-    [self updateApplyButtonState];
+    _createURITyped = NO;
+    /* Port and queue of the new protocol, and with them the address. */
+    [self applyCreateProtocolDefaultsKeepingHost:YES];
 }
 
 - (IBAction)connectionFieldChanged:(id)sender
 {
-    [self refreshCurrentDeviceURI];
-    [self updateApplyButtonState];
+    if ([sender window] == createPrinterWindow)
+        [self refreshCreatePrinterDeviceURI];
+    else
+        [self updateModifyWindowURIFromConnectionFields];
 }
 
 - (IBAction)createModelPopupChanged:(id)sender
 {
     NSInteger idx = [createModelPopupButton indexOfSelectedItem];
-    _inCreateMode = YES;
-    [self updateApplyButtonState];
     if (idx >= 0 && idx < [createModelPopupButton numberOfItems])
         [createModelPopupButton selectItemAtIndex:idx];
 
@@ -1361,34 +1031,18 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
 - (BOOL)applyCreatePrinterAndClose:(BOOL)close sender:(id)sender
 {
-    _inCreateMode = YES;
     NSString *name               = [self trimmedStringFromControl:createNameTextField];
     NSString *uri                = [self createWindowDeviceURI];
     NSString *location           = [self trimmedStringFromControl:createLocationTextField];
     NSString *printerDescription = [self trimmedStringFromControl:createDescriptionTextField];
     NSString *model              = [self createWindowModelEntry];
-#ifdef DEBUG
-    NSLog(@"[Create] Enabled     : %d outlet=%@",
-          createEnabledCheckBox ? (int)[createEnabledCheckBox state] : -1,
-          createEnabledCheckBox ? @"✓" : @"NIL");
-    NSLog(@"[Create] Accepting   : %d outlet=%@",
-          createAcceptingJobsCheckBox ? (int)[createAcceptingJobsCheckBox state] : -1,
-          createAcceptingJobsCheckBox ? @"✓" : @"NIL");
-    NSLog(@"[Create] Shared      : %d outlet=%@",
-          createSharedCheckBox ? (int)[createSharedCheckBox state] : -1,
-          createSharedCheckBox ? @"✓" : @"NIL");
-    NSLog(@"[Create] Default     : %d outlet=%@",
-          createDefaultCheckBox ? (int)[createDefaultCheckBox state] : -1,
-          createDefaultCheckBox ? @"✓" : @"NIL");
-    NSLog(@"[Create] ───────────────────────────────────");
-#endif /* DEBUG */
 
     NSString *validMsg = nil;
     if (![self validateCreatePrinterWindowInputWithErrorMessage:&validMsg]) {
         [_operationCoordinator showMessage:validMsg
                                      title:NSLocalizedString(@"Invalid Printer Configuration",
                                                              @"Invalid printer configuration title")];
-        return NO;  /* no updateCreateApplyButtonState — state unchanged */
+        return NO;
     }
 
     NSString *op = NSLocalizedString(@"Create Printer", @"Privilege operation create printer");
@@ -1410,9 +1064,9 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     PMPrintersController *pc2 = _printersController;
     PMPrinterFormController *__weak weakSelf2 = self;
 
-    /* FIX: createPrinterWithName: moved to background — eliminates ~800ms UI block.
-     * Window closes immediately; CUPS processes the request asynchronously. */
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    /* The window closes at once; the writes go in the background. */
+    PMOperationCoordinator *coordinator = _operationCoordinator;
+    dispatch_async(_writeQueue, ^{
         NSError *e = nil;
         BOOL ok = [m2c createPrinterWithName:bgName2c deviceURI:bgURI2c
                                        model:bgModel2c location:bgLoc2c
@@ -1429,6 +1083,9 @@ static NSCharacterSet *sPrinterNameForbidden(void)
                 NSString *msg = e ? [e localizedDescription]
                     : NSLocalizedString(@"Unable to create the printer.",
                                         @"Create printer failure");
+                [coordinator recordResultOfOperation:op target:bgName2c
+                                             command:@"lpadmin" done:NO
+                                            failures:@[ msg ]];
                 dispatch_async(dispatch_get_main_queue(), ^{
                     PMPrinterFormController *ss = weakSelf2;
                     if (ss) {
@@ -1442,54 +1099,48 @@ static NSCharacterSet *sPrinterNameForbidden(void)
             }
         }
 
-        /* FIX: guard with _inCreateMode — skip if user has switched to Modify */
-        PMPrinterFormController *s = weakSelf2;
-        if (!s || !s->_inCreateMode) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [pc2 refreshPrinters:nil];
-            });
-            return;
-        }
+        /* State operations, always: CUPS creates printers paused and rejecting
+         * jobs. The errors are collected and shown together, as Modify does. */
+        NSMutableArray *stepErrors = [NSMutableArray array];
+        if (!ok && e) [stepErrors addObject:[e localizedDescription]];
+        NSError *eStep = nil;
+        BOOL stepOK = bgEnabled2 ? [m2c resumePrinterWithName:bgName2c error:&eStep]
+                                 : [m2c pausePrinterWithName:bgName2c  error:&eStep];
+        if (!stepOK && eStep) [stepErrors addObject:[eStep localizedDescription]];
+        eStep = nil;
+        if (![m2c setPrinterWithName:bgName2c acceptingJobs:bgAccepting2 error:&eStep] && eStep)
+            [stepErrors addObject:[eStep localizedDescription]];
+        eStep = nil;
+        if (![m2c setPrinterWithName:bgName2c shared:bgShared2 error:&eStep] && eStep)
+            [stepErrors addObject:[eStep localizedDescription]];
+        eStep = nil;
+        if (bgDefault2
+            && ![m2c setDefaultPrinterWithName:bgName2c error:&eStep] && eStep)
+            [stepErrors addObject:[eStep localizedDescription]];
 
-        /* State operations — serial helper forks */
-        if (bgEnabled2) [m2c resumePrinterWithName:bgName2c error:&e];
-        else            [m2c pausePrinterWithName:bgName2c  error:&e];
-        [m2c setPrinterWithName:bgName2c acceptingJobs:bgAccepting2 error:&e];
-        [m2c setPrinterWithName:bgName2c shared:bgShared2 error:&e];
-        if (bgDefault2)
-            [m2c setDefaultPrinterWithName:bgName2c error:&e];
+        [coordinator recordResultOfOperation:op target:bgName2c command:@"lpadmin"
+                                        done:YES failures:stepErrors];
 
-        /* Poll cupsd until the new printer appears in the dest list, then
-         * refresh the UI.  Replaces the previous 1.5-second blind delay
-         * (race condition): polls every 200 ms up to 3 s (15 attempts). */
-        NSString *pollName = [bgName2c copy];
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            const NSTimeInterval kPollInterval = 0.2;
-            const int kMaxAttempts = 15;
-            BOOL found = NO;
-            for (int attempt = 0; attempt < kMaxAttempts; attempt++) {
-                [NSThread sleepForTimeInterval:kPollInterval];
-                NSArray *printers = [[PMCUPSClient sharedClient]
-                                     getPrintersWithError:nil];
-                for (PMPrinter *p in printers) {
-                    if ([[p name] isEqualToString:pollName]) { found = YES; break; }
-                }
-                if (found) break;
-            }
+        if ([stepErrors count] > 0) {
+            NSString *errMsg = [NSString stringWithFormat:
+                NSLocalizedString(@"Printer was created, but some settings could not be applied:\n%@",
+                                  @"Partial create error"),
+                [stepErrors componentsJoinedByString:@"\n"]];
             dispatch_async(dispatch_get_main_queue(), ^{
                 PMPrinterFormController *ss = weakSelf2;
-                if (ss) [ss invalidatePrinterInfoCache];
-                [pc2 refreshPrinters:nil];
+                if (ss) [ss->_operationCoordinator
+                    showMessage:errMsg
+                          title:NSLocalizedString(@"CUPS Operation", @"CUPS operation title")];
             });
-        });
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{ [pc2 refreshPrinters:nil]; });
     });
 
     if (close) {
         NSWindow *w = createPrinterWindow;
         if (w) [w orderOut:sender];
     }
-    /* refreshPrinters is now called inside the GCD block after all
-     * state operations (including set-default) complete. */
     return YES;
 }
 
@@ -1498,7 +1149,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
 - (IBAction)cancelCreatePrinter:(id)sender
 {
-    _inCreateMode = YES;
     NSWindow *w = createPrinterWindow;
     if (w) [w orderOut:sender];
 }
@@ -1526,19 +1176,22 @@ static NSCharacterSet *sPrinterNameForbidden(void)
                                                              @"Modify printer title")];
         return;
     }
-    _inCreateMode = NO;
-    /* Invalidate the printerInfo cache AND reset the shared HTTP connection
-     * before opening Modify.  Both are needed:
-     *   - invalidatePrinterInfoCache  → forces a fresh cupsGetDests2 call
-     *   - resetConnection             → forces a new socket to cupsd so
-     *     cupsGetDests2 reads current scheduler state, not buffered data
-     *     from a connection that was open during the previous save.
-     * Without both, getDefaultPaperSizeForPrinter: may return the old
-     * paper size (e.g. Letter instead of A4) despite lpoptions being correct. */
-    [self invalidatePrinterInfoCache];
-    [[PMCUPSClient sharedClient] resetConnection];
-    [self updateModifyWindowForPrinter:printer];
-    [modifyWindow makeKeyAndOrderFront:sender];
+    /* The window appears when CUPS answers, without blocking the others. If
+     * another printer is chosen meanwhile, only the last one is shown. */
+    NSString *name = [printer name];
+    _modifyRequested = name;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        NSDictionary *info  = [self printerInfoForName:name];
+        NSArray      *sizes = [[PMCUPSClient sharedClient]
+                                  getPaperSizesForPrinter:name error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![name isEqualToString:self->_modifyRequested]) return;
+            self->_modifyRequested = nil;
+            self->_paperSizes      = sizes;
+            [self updateModifyWindowForPrinter:printer info:info];
+            [self->modifyWindow makeKeyAndOrderFront:nil];
+        });
+    });
 }
 
 - (NSString *)modifyWindowPrinterName
@@ -1564,10 +1217,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     NSString *popupTitle = [[modifyModelPopUpButton selectedItem] title];
     NSString *entryDisplay = [self displayNameForCUPSModelEntry:entry];
     if (![popupTitle isEqualToString:entryDisplay]) {
-#ifdef DEBUG
-        NSLog(@"[Modify] Popup/model sync mismatch: popup='%@' entry='%@' — rescanning",
-              popupTitle, entryDisplay);
-#endif /* DEBUG */
         for (NSUInteger i = 1; i < [_availableModels count]; i++) {
             NSString *e = [_availableModels objectAtIndex:i];
             if ([[self displayNameForCUPSModelEntry:e] isEqualToString:popupTitle]) {
@@ -1585,7 +1234,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     if (![modelName length]) return nil;
 
     /* Always return the model key — even if it matches the original.
-     * The helper modify-printer --model is idempotent. */
+     * printmanagerd accepts it. */
     return modelName;
 }
 
@@ -1602,52 +1251,9 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         [modifyCommunicationPopUpButton selectItemAtIndex:0];
     }
 
-    /* ── Paper Size popup — 14 fixed options ───────────────────────── */
-    if (modifyPaperSizePopupButton) {
-        if (![_paperSizes count]) [self _loadPaperSizesForPrinter:nil];
-        [self _populatePaperSizePopup:modifyPaperSizePopupButton
-                       currentKeyword:@"Letter"];
-    }
 }
 
 
-/** Variant that accepts pre-fetched printerInfo to avoid redundant cupsGetDests2 calls. */
-- (void)selectModifyPaperSizeForPrinter:(NSString *)printerName
-                             cachedInfo:(nullable NSDictionary *)cachedInfo
-{
-    /* Load paper sizes from the installed PPD — same source as Modify reads */
-    [self _loadPaperSizesForPrinter:printerName];
-
-    /* Use cached info if available — avoids a second cupsGetDests2 + IPP round-trip */
-    NSDictionary *info = cachedInfo ?: [self currentPrinterInfoForName:printerName];
-    NSString *kw = [info objectForKey:@"paperSize"] ?: @"";
-
-    /* Fallback chain (in order of reliability):
-     *   1. cupsGetDests2 / IPP value in printerInfo — authoritative (set by lpadmin)
-     *   2. PMPrinter cached paperSize — from the last cupsGetDests2 in the printers list
-     *   3. PPD DefaultPageSize — only if everything else fails; reflects the driver
-     *      default, NOT the user-configured size.  A4/Letter mismatch comes from
-     *      this level if CUPS hasn't propagated the media change yet. */
-    if (![kw length]) {
-        /* Try to get the PMPrinter object for this name */
-        NSArray *allPrinters = [[PMCUPSClient sharedClient] getPrintersWithError:nil];
-        for (PMPrinter *p in allPrinters) {
-            if ([[p name] isEqualToString:printerName] && [[p paperSize] length]) {
-                kw = [p paperSize];
-                break;
-            }
-        }
-    }
-    if (![kw length])
-        kw = [self currentPPDValueForPrinter:printerName key:@"DefaultPageSize"] ?: @"Letter";
-
-    [self _populatePaperSizePopup:modifyPaperSizePopupButton currentKeyword:kw];
-#ifdef DEBUG
-    NSLog(@"[Modify] Paper Size pre-selected: '%@' (idx=%ld) from CUPS media='%@'",
-          [[modifyPaperSizePopupButton selectedItem] title],
-          (long)[modifyPaperSizePopupButton indexOfSelectedItem], kw);
-#endif
-}
 
 - (void)selectCommunicationForDeviceURI:(NSString *)uri
 {
@@ -1666,91 +1272,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         [modifyCommunicationPopUpButton synchronizeTitleAndSelectedItem];
     if ([modifyCommunicationPopUpButton respondsToSelector:@selector(setNeedsDisplay:)])
         [modifyCommunicationPopUpButton setNeedsDisplay:YES];
-}
-
-- (BOOL)printerHasPPD:(NSString *)name
-{
-    if (![name length]) return NO;
-    NSDictionary *info = [self currentPrinterInfoForName:name];
-    NSString *ppdPath  = [info objectForKey:@"ppdPath"];
-    if (![ppdPath length]) return NO;
-    NSFileManager *fm  = [NSFileManager defaultManager];
-    NSDictionary *attrs = [fm fileAttributesAtPath:ppdPath traverseLink:YES];
-    return (attrs && [[attrs objectForKey:NSFileSize] longLongValue] > 0);
-}
-
-- (NSString *)ppdPathForPrinter:(NSString *)name
-{
-    NSDictionary *info = [self currentPrinterInfoForName:name];
-    return ([info objectForKey:@"ppdPath"] ? [info objectForKey:@"ppdPath"] : @"");
-}
-
-- (NSString *)currentPPDValueForPrinter:(NSString *)name key:(NSString *)key
-{
-    if (![name length] || ![key length]) return @"";
-
-    /* Get the real PPD path from lpstat Interface: line */
-    NSString *ppdPath = [self ppdPathForPrinter:name];
-    if (![ppdPath length]) {
-#ifdef DEBUG
-        NSLog(@"[PPD] %@ — no ppdPath from lpstat", name);
-#endif /* DEBUG */
-        return @"";
-    }
-
-    NSString *content = [NSString stringWithContentsOfFile:ppdPath];
-    if (![content length]) {
-#ifdef DEBUG
-        NSLog(@"[PPD] %@ — file empty or unreadable: %@", name, ppdPath);
-#endif /* DEBUG */
-        return @"";
-    }
-
-    NSString *prefix = [NSString stringWithFormat:@"*%@:", key];
-    for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
-        if (![line hasPrefix:prefix]) continue;
-        NSString *v = [[line substringFromIndex:[prefix length]]
-            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if ([v hasPrefix:@"\""]) v = [v substringFromIndex:1];
-        if ([v hasSuffix:@"\""]) v = [v substringToIndex:[v length]-1];
-        v = [v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-#ifdef DEBUG
-        NSLog(@"[PPD] %@ key=%@ → %@ (path=%@)", name, key, v, ppdPath);
-#endif /* DEBUG */
-        return v;
-    }
-#ifdef DEBUG
-    NSLog(@"[PPD] %@ key=%@ → NOT FOUND (path=%@)", name, key, ppdPath);
-#endif /* DEBUG */
-    return @"";
-}
-
-- (NSString *)currentDriverDisplayNameForPrinter:(NSString *)name
-{
-    NSString *v = [self currentPPDValueForPrinter:name key:@"NickName"];
-    if ([v length]) return v;
-    v = [self currentPPDValueForPrinter:name key:@"ModelName"];
-    return ([v length] ? v : @"Generic PostScript Printer");
-}
-
-- (NSString *)currentDriverModelNameForPrinter:(NSString *)name
-{
-    NSString *v = [self currentPPDValueForPrinter:name key:@"PCFileName"];
-    return ([v length] ? v : @"");
-}
-
-- (void)setCreateOnlyControlsEnabled:(BOOL)enabled
-{
-    if ([modifyTypesTableView respondsToSelector:@selector(setEnabled:)])
-        [modifyTypesTableView setEnabled:enabled];
-    if ([modifyAccessPopUpButton respondsToSelector:@selector(setEnabled:)])
-        [modifyAccessPopUpButton setEnabled:enabled];
-    if ([modifyModelPopUpButton respondsToSelector:@selector(setEnabled:)])
-        [modifyModelPopUpButton setEnabled:enabled];
-    if ([modifyCommunicationPopUpButton respondsToSelector:@selector(setEnabled:)])
-        [modifyCommunicationPopUpButton setEnabled:YES];
-    if ([modifySelectHostButton respondsToSelector:@selector(setEnabled:)])
-        [modifySelectHostButton setEnabled:enabled];
 }
 
 - (BOOL)validateModifyWindowInputWithErrorMessage:(NSString **)message
@@ -1788,290 +1309,113 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
 - (void)updateModifyWindowURIFromConnectionFields
 {
-    _inCreateMode = NO;
-    [self refreshCurrentDeviceURI];
+    NSString *uri = [self deviceURIFromModifyWindowControls];
+    if ([uri length] > 0) [modifyURITextField setStringValue:uri];
 }
 
-- (void)updateModifyWindowForPrinter:(PMPrinter *)printer
+/* `info` is what printerInfoForName: gave. */
+- (void)updateModifyWindowForPrinter:(PMPrinter *)printer info:(NSDictionary *)info
 {
-    _inCreateMode = NO;
+    NSString *name        = [printer name];
+    NSString *uri         = [info objectForKey:@"deviceURI"] ?: [printer deviceURI] ?: @"";
+    NSString *location    = [info objectForKey:@"location"];
+    NSString *description = [info objectForKey:@"description"];
+    /* If CUPS did not answer, what the list knows. If it did, what it does not
+     * give is empty. */
+    if (![info count]) {
+        location    = [printer location];
+        description = [printer printerDescription];
+    }
+    BOOL isDefault = [[info objectForKey:@"isDefault"] boolValue];
 
-    /* Always reset cached shared state — cupsGetDests2 via currentPrinterInfoForName:
-     * already returns the authoritative value.  The cached state was needed when
-     * the source was printers.conf (read-only for non-root), but is no longer
-     * necessary now that we read shared status directly from cupsd. */
-
-    NSString *incomingName = ([printer name] ? [printer name] : @"");
-    NSString *name        = incomingName;
-    NSString *displayName = ([printer displayName]        ? [printer displayName]        : name);
-    NSString *state       = ([printer stateMessage]       ? [printer stateMessage]       : [printer state]);
-    /* Query description, location, shared, device-uri and default state
-     * via cupsGetDests2 (PMCUPSClient) — single IPC call, zero subprocesses.
-     * Falls back to PMPrinter cached values if cupsd is unreachable. */
-    NSDictionary *printerInfo = [self currentPrinterInfoForName:name];
-
-    /* Use device URI from printerInfo (cupsGetDests2) — avoids a second
-     * getPrintersWithError: call that currentDeviceURIForPrinterName: would make. */
-    NSString *uri = [printerInfo objectForKey:@"deviceURI"];
-    if (![uri length])
-        uri = ([printer deviceURI] ? [printer deviceURI] : @"");
-
-    NSString *location    = [printerInfo objectForKey:@"location"];
-    NSString *description = [printerInfo objectForKey:@"description"];
-    /* Fall back to PMPrinter cached values if cupsd returned nothing */
-    if (![location    length]) location    = ([printer location]           ? [printer location]           : @"");
-    if (![description length]) description = ([printer printerDescription] ? [printer printerDescription] : @"");
-    /* isDefault read from cupsGetDests2 — already in printerInfo. */
-    BOOL isDefault = [[printerInfo objectForKey:@"isDefault"] boolValue];
-
-    NSString *defText     = isDefault
-        ? NSLocalizedString(@"Yes", @"Yes") : NSLocalizedString(@"No", @"No");
-    NSString *accText     = [printer isAcceptingJobs]
-        ? NSLocalizedString(@"Yes", @"Yes") : NSLocalizedString(@"No", @"No");
-    NSString *pausedText  = [printer isPaused]
-        ? NSLocalizedString(@"Yes", @"Yes") : NSLocalizedString(@"No", @"No");
-
-    /* ── Phase 1: fill all fields immediately — no I/O, no blocking ── */
     [modifyWindow setTitle:[NSString stringWithFormat:
         NSLocalizedString(@"Modify Printer - %@", @"Modify window title"), name]];
     [modifyNameTextField setStringValue:name];
-    if ([modifyNameTextField respondsToSelector:@selector(setEnabled:)])
-        [modifyNameTextField setEnabled:NO];
-    [self setCreateOnlyControlsEnabled:NO];
+    [modifyNameTextField setEnabled:NO];
 
-    /* Setup fixed popups (Protocol + Paper Size) */
     [self setupModifyPopups];
+    [self _populatePaperSizePopup:modifyPaperSizePopupButton
+                   currentKeyword:[info objectForKey:@"paperSize"] ?: @"Letter"];
 
-    /* Select paper size using already-fetched printerInfo — no extra IPP call */
-    [self selectModifyPaperSizeForPrinter:name cachedInfo:printerInfo];
+    /* Nothing of what was done with the printer shown before. */
+    _modifyURITyped         = NO;
+    _modifyDefaultQueuePath = nil;
 
-    NSString *host = [self hostNameFromDeviceURI:uri];
-#ifdef DEBUG
-    NSLog(@"[Modify Phase1] name=%@ uri=%@ host=%@ port=%@ desc=%@ loc=%@",
-          name, uri, host, [self portFromDeviceURI:uri], description, location);
-#endif /* DEBUG */
-    if (modifyHostNameTextField)    [modifyHostNameTextField     setStringValue:host];
-    if (modifyPortTextField)        [modifyPortTextField         setStringValue:[self portFromDeviceURI:uri]];
-    if (modifyQueuePathTextField) {
-        NSString *qPath = [self queuePathFromDeviceURI:uri];
-        /* Strip leading slash for display — the URI builder adds it back */
-        if ([qPath hasPrefix:@"/"]) qPath = [qPath substringFromIndex:1];
-        [modifyQueuePathTextField setStringValue:qPath];
-    }
-    if (modifyIPAddressTextField)   [modifyIPAddressTextField    setStringValue:([host length] > 0 ? host :
-        NSLocalizedString(@"Unknown", @"Unknown IP address"))];
-    if (modifyURITextField)         [modifyURITextField          setStringValue:uri];
-
+    NSString *host  = [self hostNameFromDeviceURI:uri];
+    NSString *queue = [self queuePathFromDeviceURI:uri];
+    /* Without the first slash, which the address builder adds back. */
+    if ([queue hasPrefix:@"/"]) queue = [queue substringFromIndex:1];
+    [modifyHostNameTextField  setStringValue:host];
+    [modifyPortTextField      setStringValue:[self portFromDeviceURI:uri]];
+    [modifyQueuePathTextField setStringValue:queue];
+    [modifyIPAddressTextField setStringValue:[host length] > 0 ? host
+        : NSLocalizedString(@"Unknown", @"Unknown IP address")];
+    [modifyURITextField       setStringValue:uri];
     [self selectCommunicationForDeviceURI:uri];
 
-    [modifyStatusTextField      setStringValue:(state       ? state       : @"")];
-    [modifyDefaultTextField     setStringValue:defText];
-    [modifyLocationTextField    setStringValue:location];
-    [modifyDescriptionTextField setStringValue:description];
-    [modifyAcceptingTextField   setStringValue:accText];
-    [modifyPausedTextField      setStringValue:pausedText];
+    [modifyLocationTextField    setStringValue:location    ?: @""];
+    [modifyDescriptionTextField setStringValue:description ?: @""];
 
-    if (modifyEnabledButton)       [modifyEnabledButton       setState:([printer isPaused]        ? NSOffState : NSOnState)];
-    if (modifyAcceptingJobsButton) [modifyAcceptingJobsButton setState:([printer isAcceptingJobs] ? NSOnState  : NSOffState)];
-    /* Shared: prefer cached printers.conf value over lpstat (which has browsing delay) */
-    BOOL isShared = [[printerInfo objectForKey:@"shared"] boolValue];
-    if (modifySharedButton)        [modifySharedButton        setState:(isShared ? NSOnState : NSOffState)];
-    if (modifyDefaultCheckBox)     [modifyDefaultCheckBox     setState:(isDefault ? NSOnState : NSOffState)];
-    /* Remember the original default state so applyModifyChangesAndClose:
-     * can detect "was default → user unchecked" and assign a new default. */
+    [modifyEnabledButton       setState:[printer isPaused]        ? NSOffState : NSOnState];
+    [modifyAcceptingJobsButton setState:[printer isAcceptingJobs] ? NSOnState  : NSOffState];
+    [modifySharedButton        setState:[[info objectForKey:@"shared"] boolValue]
+                                            ? NSOnState : NSOffState];
+    [modifyDefaultCheckBox     setState:isDefault ? NSOnState : NSOffState];
+    /* To know on saving whether it was the default one and no longer is. */
     _modifyWindowWasDefault = isDefault;
 
-#ifdef DEBUG
-    NSLog(@"[Modify Phase1 state] paused=%d accepting=%d shared=%d(src=%@) default=%d(src=%@)",
-          [printer isPaused], [printer isAcceptingJobs],
-          isShared,
-          @"cupsGetDests2",
-          isDefault,
-          @"cupsGetDests2");
-#endif /* DEBUG */
+    [modifyOKButton setEnabled:YES];
 
-    if ([modifyTestButton  respondsToSelector:@selector(setEnabled:)]) [modifyTestButton  setEnabled:YES];
-    if ([modifyQueueButton respondsToSelector:@selector(setEnabled:)]) [modifyQueueButton setEnabled:YES];
-    if ([modifyOKButton    respondsToSelector:@selector(setEnabled:)]) [modifyOKButton    setEnabled:YES];
+    /* Until the drivers arrive. */
+    [modifyModelPopUpButton removeAllItems];
+    [modifyModelPopUpButton addItemWithTitle:
+        NSLocalizedString(@"Loading drivers...", @"Modify model popup loading")];
+    [modifyModelPopUpButton setEnabled:NO];
 
-    /* Placeholder in model popup while drivers load in background */
-    if ([modifyModelPopUpButton respondsToSelector:@selector(removeAllItems)]) {
-        [modifyModelPopUpButton removeAllItems];
-        [modifyModelPopUpButton addItemWithTitle:
-            NSLocalizedString(@"Loading drivers...", @"Modify model popup loading")];
-        if ([modifyModelPopUpButton respondsToSelector:@selector(setEnabled:)])
-            [modifyModelPopUpButton setEnabled:NO];
-    }
+    /* The controls cannot represent every address (usb://, hp:/, credentials,
+     * query strings…), so what they give back may differ from the real one.
+     * Keep it to know on saving whether the user has changed the address. */
+    _modifyInitialURI = [[self deviceURIFromModifyWindowControls] copy];
+    _modifyInitialMedia = [[self selectedModifyPaperSizeFlag] copy];
+    /* The driver options arrive later: until then there are none, rather than
+     * those of the printer shown before. */
+    [self _populateOptionsBoxWithPPDOptions:[NSArray array]];
+    _modifyInitialModel = nil;
+    [_availableModels removeAllObjects];
 
-    /* Raw info — uses data already in memory, no I/O */
-    NSMutableString *raw = [NSMutableString string];
-    [raw appendString:NSLocalizedString(@"Modify Printer mode\n", @"Modify mode title")];
-    [raw appendString:@"------------------------------------------------------------\n"];
-    [raw appendFormat:@"Name: %@\n",           name];
-    [raw appendFormat:@"Display Name: %@\n",   displayName];
-    [raw appendFormat:@"State: %@\n",          ([printer state] ? [printer state] : @"")];
-    [raw appendFormat:@"State Message: %@\n",  (state ? state : @"")];
-    [raw appendFormat:@"Default: %@\n",        defText];
-    [raw appendFormat:@"Paused: %@\n",         pausedText];
-    [raw appendFormat:@"Accepting Jobs: %@\n", accText];
-    [raw appendFormat:@"Device URI: %@\n",     uri];
-    [raw appendFormat:@"Host: %@\n",           host];
-    [raw appendFormat:@"Communication: %@\n",  [self communicationNameFromDeviceURI:uri]];
-    [raw appendFormat:@"Location: %@\n",       location];
-    [raw appendFormat:@"Description: %@\n",    description];
-    if (modifyRawInfoTextView) [modifyRawInfoTextView setString:raw];
-
-    [self updateModifyApplyButtonState];
-
-    /* ── Phase 2: load PPD + driver models in background ──────────── */
-    /* Pass printerInfo to Phase2 — eliminates 4th cupsGetDests2 call */
-    [self _startModifyDriverLoadForPrinter:name cachedInfo:printerInfo];
+    [self _startModifyDriverLoadForPrinter:name info:info];
 }
 
-/* ── _startModifyDriverLoadForPrinter: ─────────────────────
- *
- *   Phase 2a: readPPD (helper, fast)  → performSelectorOnMainThread
- *   Phase 2b: availableDriverModelsWithError (lpinfo -m, 3-15 s)
- *             → performSelectorOnMainThread
- *
- *   Phase 2a: dispatch_async → readPPD → dispatch_async(main) — same as before
- *   Phase 2b: loadModelsProgressively:completion: — cache + progressive
- *             If cache valid: immediate completion with fromCache=YES
- *             If not: models arrive in batches as cupsd responds
- * ────────────────────────────────────────────────────────────────── */
-
-
+/* The driver of the printer and its options, which printmanagerd reads, and
+ * the list of drivers. The options go last: if they take long, or fail, the
+ * brand and the model are already there. */
 - (void)_startModifyDriverLoadForPrinter:(NSString *)printerName
-                              cachedInfo:(nullable NSDictionary *)cachedPrinterInfo
+                                    info:(NSDictionary *)info
 {
-    dispatch_async(
-        dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        NSString *ppdPath = [info objectForKey:@"ppdPath"];
+        BOOL      hasPPD  = ([ppdPath length] > 0);
 
-        /* Phase 2a — use cached printerInfo from Phase1 if available.
-         * Avoids a redundant cupsGetDests2 + IPP round-trip in background. */
-        NSDictionary *printerInfo = cachedPrinterInfo
-            ?: [self currentPrinterInfoForName:printerName];
-        NSString *ppdPath    = [printerInfo objectForKey:@"ppdPath"];
-        NSString *description = [printerInfo objectForKey:@"description"];
-        NSString *location    = [printerInfo objectForKey:@"location"];
-
-        NSString *currDisplay    = @"Generic PostScript Printer";
-        NSString *currModel      = @"";
-        NSString *paperSize      = @"";
-        BOOL      hasPPD         = ([ppdPath length] > 0);
+        /* What CUPS says, in case the PPD cannot be read (printmanagerd
+         * stopped). Empty if not known: never the name of another driver. */
+        NSString *currDisplay = [info objectForKey:@"makeAndModel"] ?: @"";
+        NSString *currModel   = @"";
         if (hasPPD) {
-            NSDictionary *ppdData = [self->_printerManager
-                                     readPPDForPrinterName:printerName];
-            NSString *nickName    = [ppdData objectForKey:@"NickName"];
-            NSString *modelName   = [ppdData objectForKey:@"ModelName"];
-            NSString *pcFileName  = [ppdData objectForKey:@"PCFileName"];
-            NSString *defPageSize = [ppdData objectForKey:@"DefaultPageSize"];
-            /* Shared key no longer read — cupsGetDests2 in Phase1 is authoritative. */
-
-            if ([nickName  length]) currDisplay = nickName;
-            else if ([modelName length]) currDisplay = modelName;
-            if ([pcFileName length]) currModel  = pcFileName;
-            if ([defPageSize length]) paperSize  = defPageSize;
-
-            if (![currModel length]) {
-                NSString *fn = [[ppdPath lastPathComponent]
-                                stringByDeletingPathExtension];
-                if ([fn length] && ![[fn lowercaseString]
-                        isEqualToString:[printerName lowercaseString]])
-                    currModel = fn;
-            }
-        } else {
-            /* No PPD — read printer-make-and-model via IPP GET_PRINTER_ATTRIBUTES.
-             * CUPS stores the model string even for raw/IPP-native queues.
-             * This allows Make/Model popup to pre-select the correct entry. */
-            NSString *printerURI = [NSString stringWithFormat:
-                @"ipp://localhost/printers/%@", printerName];
-            ipp_t *req = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
-            ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI,
-                         "printer-uri", NULL, [printerURI UTF8String]);
-            ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME,
-                         "requesting-user-name", NULL, cupsUser());
-            static const char * const attrs[] = {
-                "printer-make-and-model", "printer-info"
-            };
-            ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD,
-                          "requested-attributes", 2, NULL, attrs);
-
-            http_t *http = [[PMCUPSClient sharedClient] newConnection];
-            if (http) {
-                ipp_t *resp = cupsDoRequest(http, req, "/");
-                if (resp) {
-                    ipp_attribute_t *attr = ippFindAttribute(resp,
-                        "printer-make-and-model", IPP_TAG_TEXT);
-                    if (!attr) attr = ippFindAttribute(resp,
-                        "printer-make-and-model", IPP_TAG_ZERO);
-                    if (attr) {
-                        const char *val = ippGetString(attr, 0, NULL);
-                        if (val && strlen(val) > 0)
-                            currDisplay = [NSString stringWithUTF8String:val];
-                    }
-                    ippDelete(resp);
-                } else {
-                    ippDelete(req);
-                }
-                httpClose(http);
-            } else {
-                ippDelete(req);
-            }
+            NSDictionary *ppd = [self->_printerManager
+                                    readPPDForPrinterName:printerName];
+            if ([[ppd objectForKey:@"NickName"] length])
+                currDisplay = [ppd objectForKey:@"NickName"];
+            else if ([[ppd objectForKey:@"ModelName"] length])
+                currDisplay = [ppd objectForKey:@"ModelName"];
+            currModel = [ppd objectForKey:@"PCFileName"] ?: @"";
         }
 
-#ifdef DEBUG
-        NSLog(@"[Modify Phase2a] printer=%@ hasPPD=%d display=%@ model=%@ paper=%@",
-              printerName, hasPPD, currDisplay, currModel, paperSize);
-#endif /* DEBUG */
-
-        /* Deliver Phase 2a result to main thread immediately. */
-        NSDictionary *fastResult = [NSDictionary dictionaryWithObjectsAndKeys:
-            printerName,                                          @"printerName",
-            (currDisplay  ? currDisplay   : @""),                @"currDisplay",
-            (currModel    ? currModel     : @""),                @"currModel",
-            (paperSize    ? paperSize     : @""),                @"paperSize",
-            (description  ? description  : @""),                @"description",
-            (location     ? location     : @""),                @"location",
-            [NSArray array],                                      @"models",
-            [NSNumber numberWithBool:hasPPD],                     @"hasPPD",
-            nil];
-
+        NSArray *catalog = PMModelCatalog();
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self _applyDriverLoadResult:fastResult];
+            [self _showDriver:currDisplay model:currModel
+                      catalog:catalog forPrinter:printerName];
         });
 
-        /* Phase 2b — models via PMCUPSClient (cached or progressive).
-         * We capture the Phase 2a values for the completion closure. */
-        NSString *capturedDisplay     = currDisplay;
-        NSString *capturedModel       = currModel;
-        NSString *capturedPaperSize   = paperSize;
-        BOOL      capturedHasPPD      = hasPPD;
-
-        /* Phase 2b — models from hardcoded catalog (instantaneous, no IPC).
-         * Replaces loadModelsProgressively: which caused 30-second waits.
-         * The catalog is the same static list used in the Create window. */
-        NSArray *catalog = PMModelCatalog();
-
-        if ([catalog count] > 0) {
-            NSDictionary *modelsResult = [NSDictionary dictionaryWithObjectsAndKeys:
-                printerName,                                       @"printerName",
-                (capturedDisplay ? capturedDisplay : @""),         @"currDisplay",
-                (capturedModel   ? capturedModel   : @""),         @"currModel",
-                (capturedPaperSize ? capturedPaperSize : @""),     @"paperSize",
-                @"",                                               @"description",
-                @"",                                               @"location",
-                catalog,                                           @"models",
-                [NSNumber numberWithBool:capturedHasPPD],          @"hasPPD",
-                nil];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self _applyDriverLoadResult:modelsResult];
-            });
-        }
-
-        /* Phase 3 (isolated): driver options are read LAST, after Make/Model
-         * have already been dispatched above.  A slow or failing options read
-         * therefore can never delay or break the driver popups. */
         NSArray *ppdOptions = hasPPD
             ? [self->_printerManager readPPDOptionsForPrinterName:printerName]
             : [NSArray array];
@@ -2082,61 +1426,23 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     });
 }
 
-- (void)_applyDriverLoadResult:(NSDictionary *)result
+- (void)_showDriver:(NSString *)currDisplay
+              model:(NSString *)currModel
+            catalog:(NSArray *)models
+         forPrinter:(NSString *)printerName
 {
-    NSString *printerName = [result objectForKey:@"printerName"];
-    NSString *currDisplay = [result objectForKey:@"currDisplay"];
-    NSString *currModel   = [result objectForKey:@"currModel"];
-    NSString *paperSize   = [result objectForKey:@"paperSize"];
-    NSString *description = [result objectForKey:@"description"];
-    NSString *location    = [result objectForKey:@"location"];
-    NSArray  *models      = [result objectForKey:@"models"];
-    BOOL      hasPPD      = [[result objectForKey:@"hasPPD"] boolValue];
-    (void)hasPPD; /* used in debug log only — showPaperSize logic removed */
-
     if (![[self modifyWindowPrinterName] isEqualToString:printerName]) return;
-
-    /* Always show Paper Size popup — paper size is valid regardless of PPD.
-     * It is read from CUPS IPP (media-default) in Phase1. */
-    if (modifyPaperSizePopupButton) {
-        if ([modifyPaperSizePopupButton respondsToSelector:@selector(setHidden:)])
-            [modifyPaperSizePopupButton setHidden:NO];
-        if ([modifyPaperSizePopupButton respondsToSelector:@selector(setEnabled:)])
-            [modifyPaperSizePopupButton setEnabled:YES];
-    }
-
-    /* Update description and location with values from cupsGetDests2 */
-#ifdef DEBUG
-    NSLog(@"[Modify DataLoad] desc=%@ loc=%@ paper=%@ models=%lu",
-          description, location, paperSize, (unsigned long)[models count]);
-#endif /* DEBUG */
-    if ([description length] > 0 && modifyDescriptionTextField)
-        [modifyDescriptionTextField setStringValue:description];
-    if ([location length] > 0 && modifyLocationTextField)
-        [modifyLocationTextField setStringValue:location];
-
-    /* Shared state is set in Phase1 from cupsGetDests2 — do NOT override
-     * it here with sharedFromConf which came from printers.conf (stale). */
-
-    /* If no models provided this is the fast pass — skip model popup rebuild */
-    if ([models count] == 0) {
-        /* Paper size is set by Phase1 (selectModifyPaperSizeForPrinter: via IPP)
-         * — do NOT override with PPD DefaultPageSize here. */
-        [self updateModifyApplyButtonState];
-        return;
-    }
 
     _modifyWindowOriginalModelName        = [currModel   copy];
     _modifyWindowOriginalModelDisplayName = [currDisplay copy];
 
-    /* Use the hardcoded catalog directly — same list as Create window.
-     * No need to filter against allowedModels: the catalog IS the allowed list.
-     * Prepend the "Current driver" placeholder so the user knows what is
-     * currently installed, then add all catalog entries. */
+    /* First the driver it has now, then the same list as in Create. */
     [_availableModels removeAllObjects];
     NSString *driverTitle = ([currDisplay length] > 0)
-        ? [NSString stringWithFormat:@"Current driver: %@", currDisplay]
-        : @"Current driver: unchanged";
+        ? [NSString stringWithFormat:NSLocalizedString(@"Current driver: %@",
+                @"First item of the models"), currDisplay]
+        : NSLocalizedString(@"Current driver: unchanged",
+                            @"First item of the models, driver not known");
     [_availableModels addObject:
         [NSString stringWithFormat:@"__CURRENT_DRIVER__ %@", driverTitle]];
     [_availableModels addObjectsFromArray:models];
@@ -2153,71 +1459,10 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     NSString *selectedMake = (modifyMakePopupButton && [modifyMakePopupButton selectedItem])
         ? [[modifyMakePopupButton selectedItem] title] : @"";
     [self _filterModifyModelsForMake:selectedMake];
-
-    /* Paper size is set in Phase1 from IPP_OP_GET_PRINTER_ATTRIBUTES
-     * (selectModifyPaperSizeForPrinter:) — do NOT override it here with
-     * the PPD DefaultPageSize which is the factory default, not the user value. */
-
-    if (modifyRawInfoTextView) {
-        NSMutableString *appended = [NSMutableString stringWithString:
-            [modifyRawInfoTextView string]];
-        [appended appendFormat:@"Current driver: %@\n", currDisplay];
-        [appended appendFormat:@"Current CUPS model: %@\n", currModel];
-        [modifyRawInfoTextView setString:appended];
-    }
-    [self updateModifyApplyButtonState];
+    _modifyInitialModel = [[self modifyWindowModelName] copy];
 }
 
-/* Effective per-printer option values from lpoptions (these override the PPD
- * *Default).  The daemon writes choices to /etc/cups/lpoptions, so reopening
- * Modify must preselect the lpoptions value, not the factory PPD default.
- * Reads the system file (the daemon's target) then the user file, user wins. */
-- (NSDictionary *)_savedOptionValuesForPrinter:(NSString *)printer
-{
-    NSMutableDictionary *vals = [NSMutableDictionary dictionary];
-    if (![printer length]) return vals;
-
-    NSString *home = NSHomeDirectory();
-    NSArray *paths = [NSArray arrayWithObjects:
-        @"/etc/cups/lpoptions",
-        [home stringByAppendingPathComponent:@".cups/lpoptions"], nil];
-
-    for (NSString *path in paths) {
-        NSString *content = [NSString stringWithContentsOfFile:path
-                                                      encoding:NSUTF8StringEncoding
-                                                         error:NULL];
-        if (![content length]) continue;
-        for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
-            NSArray *raw = [[line stringByTrimmingCharactersInSet:
-                [NSCharacterSet whitespaceCharacterSet]]
-                componentsSeparatedByCharactersInSet:
-                [NSCharacterSet whitespaceCharacterSet]];
-            NSMutableArray *tok = [NSMutableArray array];
-            for (NSString *t in raw) if ([t length]) [tok addObject:t];
-            if ([tok count] < 2) continue;
-
-            NSString *kind = [tok objectAtIndex:0];
-            if (![kind isEqualToString:@"Dest"] && ![kind isEqualToString:@"Default"])
-                continue;
-            NSString *name = [tok objectAtIndex:1];
-            NSRange slash = [name rangeOfString:@"/"];   /* strip "/instance" */
-            if (slash.location != NSNotFound) name = [name substringToIndex:slash.location];
-            if (![name isEqualToString:printer]) continue;
-
-            for (NSUInteger i = 2; i < [tok count]; i++) {
-                NSString *kv = [tok objectAtIndex:i];
-                NSRange eq = [kv rangeOfString:@"="];
-                if (eq.location == NSNotFound || eq.location == 0) continue;
-                NSString *k = [kv substringToIndex:eq.location];
-                NSString *v = [kv substringFromIndex:(eq.location + 1)];
-                if ([k length] && [v length]) [vals setObject:v forKey:k];
-            }
-        }
-    }
-    return vals;
-}
-
-/* ── Driver options popups (Phase 3) ──────────────────────────────
+/* ── Driver options popups ──────────────────────────────
  * Populates the named NSPopUpButtons inside the "Options Drivers" box from
  * the printer's PPD options.  The popups live in Gorm (like Make, Model and
  * Paper Size); this code only fills them.  To expose another option: add a
@@ -2237,7 +1482,7 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
     /* Values the user actually saved (lpoptions) override the PPD factory
      * defaults — preselect these so reopening Modify shows the saved choice. */
-    NSDictionary *saved = [self _savedOptionValuesForPrinter:
+    NSDictionary *saved = [[PMCUPSClient sharedClient] savedOptionsForPrinter:
                            [self modifyWindowPrinterName]];
 
     /* keyword → Gorm popup outlet.  Add a row to expose another option. */
@@ -2272,8 +1517,8 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
         NSString *def    = [opt objectForKey:@"default"];
         NSString *cur    = [saved objectForKey:kw];   /* lpoptions override */
-        NSString *want   = [cur length] ? cur : def;
         NSInteger selIdx = 0;
+        BOOL      curOK  = NO;
         for (NSUInteger c = 0; c < [choices count]; c++) {
             NSDictionary *choice = [choices objectAtIndex:c];
             NSString *ck = [choice objectForKey:@"keyword"];
@@ -2282,7 +1527,12 @@ static NSCharacterSet *sPrinterNameForbidden(void)
             if (![cl length]) cl = ck;
             [pop addItemWithTitle:cl];
             [[pop itemAtIndex:([pop numberOfItems] - 1)] setRepresentedObject:ck];
-            if ([want length] && [ck isEqualToString:want])
+            /* A saved choice that this driver does not have is worth nothing:
+             * its default stays. */
+            if ([ck isEqualToString:cur]) {
+                selIdx = [pop numberOfItems] - 1;
+                curOK  = YES;
+            } else if (!curOK && [ck isEqualToString:def])
                 selIdx = [pop numberOfItems] - 1;
         }
         if ([pop numberOfItems] > 0) [pop selectItemAtIndex:selIdx];
@@ -2291,6 +1541,14 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         /* Remember keyword ↔ popup so _collectSelectedOptions can read it. */
         [_modifyOptionPopups setObject:pop forKey:kw];
     }
+    _modifyInitialOptions = [self _collectSelectedOptions];
+
+    NSMutableDictionary *defaults = [NSMutableDictionary dictionary];
+    for (NSString *kw in byKw) {
+        NSString *def = [[byKw objectForKey:kw] objectForKey:@"default"];
+        if ([def isKindOfClass:[NSString class]]) [defaults setObject:def forKey:kw];
+    }
+    _modifyDriverDefaults = defaults;
 }
 
 - (NSDictionary *)_collectSelectedOptions
@@ -2308,87 +1566,18 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
 - (BOOL)applyModifyChangesAndClose:(BOOL)close sender:(id)sender
 {
-    _inCreateMode = NO;
     NSString *name               = [self modifyWindowPrinterName];
     NSString *uri                = [self deviceURIFromModifyWindowControls];
     NSString *location           = [self trimmedStringFromControl:modifyLocationTextField];
     NSString *printerDescription = [self trimmedStringFromControl:modifyDescriptionTextField];
     NSString *model              = [self modifyWindowModelName];
 
-    /* ── Diagnostic log — Modify ───────────────────────────────────── */
-    NSString *protocolTitle = (modifyCommunicationPopUpButton &&
-                               [modifyCommunicationPopUpButton numberOfItems] > 0)
-        ? [modifyCommunicationPopUpButton itemTitleAtIndex:
-            [modifyCommunicationPopUpButton indexOfSelectedItem]]
-        : @"(nil)";
-    NSString *paperTitle = (modifyPaperSizePopupButton &&
-                            [modifyPaperSizePopupButton numberOfItems] > 0)
-        ? [modifyPaperSizePopupButton itemTitleAtIndex:
-            [modifyPaperSizePopupButton indexOfSelectedItem]]
-        : @"(nil)";
-    NSString *modelTitle = (modifyModelPopUpButton &&
-                            [modifyModelPopUpButton numberOfItems] > 0)
-        ? [modifyModelPopUpButton itemTitleAtIndex:
-            [modifyModelPopUpButton indexOfSelectedItem]]
-        : @"(nil)";
-    NSString *mediaFlag = [modifyPaperSizePopupButton isEnabled]
-        ? [self selectedModifyPaperSizeFlag] : @"(disabled)";
-
-#ifdef DEBUG
-    NSLog(@"[Modify %@] ────────────────────────────────",
-          close ? @"OK" : @"Apply");
-    NSLog(@"[Modify] Name        : '%@' outlet=%@",
-          name, modifyNameTextField ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Description : '%@' outlet=%@",
-          printerDescription, modifyDescriptionTextField ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Location    : '%@' outlet=%@",
-          location, modifyLocationTextField ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Protocol    : [%ld] '%@' outlet=%@",
-          (long)(modifyCommunicationPopUpButton ?
-            [modifyCommunicationPopUpButton indexOfSelectedItem] : -1),
-          protocolTitle, modifyCommunicationPopUpButton ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Host        : '%@' outlet=%@",
-          [self trimmedStringFromControl:modifyHostNameTextField],
-          modifyHostNameTextField ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Port        : '%@' outlet=%@",
-          [self trimmedStringFromControl:modifyPortTextField],
-          modifyPortTextField ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Queue       : '%@' outlet=%@",
-          [self trimmedStringFromControl:modifyQueuePathTextField],
-          modifyQueuePathTextField ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Device URI  : '%@'", uri);
-    NSLog(@"[Modify] Paper Size  : [%ld] '%@' → media=%@ enabled=%d outlet=%@",
-          (long)(modifyPaperSizePopupButton ?
-            [modifyPaperSizePopupButton indexOfSelectedItem] : -1),
-          paperTitle, mediaFlag,
-          (int)(modifyPaperSizePopupButton ? [modifyPaperSizePopupButton isEnabled] : 0),
-          modifyPaperSizePopupButton ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Model       : [%ld] '%@' → key=%@ outlet=%@",
-          (long)(modifyModelPopUpButton ?
-            [modifyModelPopUpButton indexOfSelectedItem] : -1),
-          modelTitle, model,
-          modifyModelPopUpButton ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Enabled     : %d outlet=%@",
-          modifyEnabledButton ? (int)[modifyEnabledButton state] : -1,
-          modifyEnabledButton ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Accepting   : %d outlet=%@",
-          modifyAcceptingJobsButton ? (int)[modifyAcceptingJobsButton state] : -1,
-          modifyAcceptingJobsButton ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Shared      : %d outlet=%@",
-          modifySharedButton ? (int)[modifySharedButton state] : -1,
-          modifySharedButton ? @"✓" : @"NIL");
-    NSLog(@"[Modify] Default     : %d outlet=%@",
-          modifyDefaultCheckBox ? (int)[modifyDefaultCheckBox state] : -1,
-          modifyDefaultCheckBox ? @"✓" : @"NIL");
-    NSLog(@"[Modify] ───────────────────────────────────");
-#endif /* DEBUG */
-
     NSString *validMsg = nil;
     if (![self validateModifyWindowInputWithErrorMessage:&validMsg]) {
         [_operationCoordinator showMessage:validMsg
                                      title:NSLocalizedString(@"Invalid Printer Configuration",
                                                              @"Invalid printer configuration title")];
-        [self updateModifyApplyButtonState]; return NO;
+        return NO;
     }
 
     NSString *op = NSLocalizedString(@"Modify Printer", @"Privilege operation modify printer");
@@ -2408,27 +1597,41 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     BOOL bgWasDefault = _modifyWindowWasDefault;
     BOOL bgPaperEnabled = modifyPaperSizePopupButton && [modifyPaperSizePopupButton isEnabled];
     NSString *bgMedia = bgPaperEnabled ? [self selectedModifyPaperSizeFlag] : @"";
-    NSString *bgURI   = [uri   copy];
+    /* The model on show is a guess from the name of the installed driver:
+     * sending it back would reinstall it, or replace it by another. */
+    if ([model isEqualToString:_modifyInitialModel]) model = nil;
+    BOOL newDriver = ([model length] > 0);
+    /* The paper is sent if it is not the driver's default yet, or for the new
+     * driver to keep it. */
+    NSString *mediaNow = [_modifyDriverDefaults objectForKey:@"PageSize"]
+                      ?: _modifyInitialMedia;
+    if (!newDriver && [bgMedia isEqualToString:mediaNow]) bgMedia = @"";
+    /* An address nobody has changed is not sent, and CUPS keeps its own. */
+    NSString *bgURI   = [uri isEqualToString:_modifyInitialURI] ? @"" : [uri copy];
     NSString *bgModel = [model copy];
     NSString *bgLoc   = [location copy];
     NSString *bgDesc  = [printerDescription copy];
-    NSDictionary *bgOptions = [self _collectSelectedOptions];
+    /* Only the options that are not the driver's defaults yet. If the driver
+     * is a new one, only those the user has changed: it may lack the rest. */
+    NSMutableDictionary *bgOptions = [NSMutableDictionary dictionary];
+    NSDictionary *nowOptions = [self _collectSelectedOptions];
+    NSDictionary *oldOptions = newDriver ? _modifyInitialOptions
+                                         : _modifyDriverDefaults;
+    for (NSString *kw in nowOptions) {
+        NSString *choice = [nowOptions objectForKey:kw];
+        if (![choice isEqualToString:[oldOptions objectForKey:kw]])
+            [bgOptions setObject:choice forKey:kw];
+    }
 
-    /* Run ALL helper operations in background — eliminates ~800ms UI block.
-     * modify-printer is now async too: the window closes immediately while
-     * CUPS processes the request in the background. */
-    _modifyBgSeq++;
-    NSInteger mySeq = _modifyBgSeq;
+    /* The window closes at once; the writes go in the background. */
     NSString *bgNamem    = [name copy];
     PMPrinterManager *mm = _printerManager;
     PMPrintersController *pcm = _printersController;
     PMPrinterFormController *__weak weakSelf = self;
 
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        PMPrinterFormController *s = weakSelf;
-        if (!s || s->_modifyBgSeq != mySeq) return;
+    PMOperationCoordinator *coordinator = _operationCoordinator;
+    dispatch_async(_writeQueue, ^{
 
-        /* Step 1: modify-printer (was sync, now async — saves ~800ms UI block) */
         NSError *e = nil;
         BOOL ok = [mm modifyPrinterWithName:bgNamem deviceURI:bgURI
                                       model:bgModel location:bgLoc
@@ -2436,6 +1639,8 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         if (!ok) {
             NSString *msg = e ? [e localizedDescription]
                 : NSLocalizedString(@"The CUPS operation failed.", @"Generic CUPS operation failure");
+            [coordinator recordResultOfOperation:op target:bgNamem command:@"lpadmin"
+                                            done:NO failures:@[ msg ]];
             dispatch_async(dispatch_get_main_queue(), ^{
                 PMPrinterFormController *ss = weakSelf;
                 if (ss) [ss->_operationCoordinator
@@ -2445,61 +1650,56 @@ static NSCharacterSet *sPrinterNameForbidden(void)
             return;
         }
 
-        if (s->_modifyBgSeq != mySeq) return;
-
-        /* Steps 2-6: state operations.  Errors are collected and reported
-         * to the user at the end — previously they were silently ignored. */
+        /* What fails from here on is told to the user at the end. */
         NSMutableArray *stepErrors = [NSMutableArray array];
 
         NSError *eStep = nil;
         if (bgEnabled) { if (![mm resumePrinterWithName:bgNamem error:&eStep] && eStep) [stepErrors addObject:[eStep localizedDescription]]; }
         else           { if (![mm pausePrinterWithName:bgNamem  error:&eStep] && eStep) [stepErrors addObject:[eStep localizedDescription]]; }
         eStep = nil;
-        if (s->_modifyBgSeq != mySeq) return;
 
         if (![mm setPrinterWithName:bgNamem acceptingJobs:bgAccepting error:&eStep] && eStep) [stepErrors addObject:[eStep localizedDescription]];
         eStep = nil;
-        if (s->_modifyBgSeq != mySeq) return;
 
         if (![mm setPrinterWithName:bgNamem shared:bgShared error:&eStep] && eStep) [stepErrors addObject:[eStep localizedDescription]];
         eStep = nil;
 
-        if ([bgMedia length] > 0 && s->_modifyBgSeq == mySeq) {
+        if ([bgMedia length] > 0) {
             if (![mm setPrinterWithName:bgNamem paperSize:bgMedia error:&eStep] && eStep) [stepErrors addObject:[eStep localizedDescription]];
             eStep = nil;
         }
 
-        if ([bgOptions count] > 0 && s->_modifyBgSeq == mySeq) {
+        if ([bgOptions count] > 0) {
             if (![mm setPrinterWithName:bgNamem options:bgOptions error:&eStep] && eStep) [stepErrors addObject:[eStep localizedDescription]];
             eStep = nil;
         }
 
-        if (s->_modifyBgSeq == mySeq) {
-            if (bgDefault) {
-                /* User checked Default → set this printer as default. */
-                if (![mm setDefaultPrinterWithName:bgNamem error:&eStep] && eStep) [stepErrors addObject:[eStep localizedDescription]];
-            } else if (bgWasDefault) {
-                /* User unchecked Default on the printer that WAS default.
-                 * CUPS has no "unset-default" operation.  Assign the default
-                 * to the first other available printer instead. */
-                NSArray *allPrinters = [[PMCUPSClient sharedClient] getPrintersWithError:nil];
-                NSString *newDefault = nil;
-                for (PMPrinter *p in allPrinters) {
-                    if (![[p name] isEqualToString:bgNamem]) {
-                        newDefault = [p name];
-                        break;
-                    }
+        if (bgDefault) {
+            /* User checked Default → set this printer as default. */
+            if (![mm setDefaultPrinterWithName:bgNamem error:&eStep] && eStep) [stepErrors addObject:[eStep localizedDescription]];
+        } else if (bgWasDefault) {
+            /* User unchecked Default on the printer that WAS default.
+             * CUPS has no "unset-default" operation.  Assign the default
+             * to the first other available printer instead. If no other
+             * exists, this one is still the default. */
+            NSArray *allPrinters = [[PMCUPSClient sharedClient] getPrintersWithError:nil];
+            NSString *newDefault = nil;
+            for (PMPrinter *p in allPrinters) {
+                if (![[p name] isEqualToString:bgNamem]) {
+                    newDefault = [p name];
+                    break;
                 }
-                if (newDefault) {
-                    [mm setDefaultPrinterWithName:newDefault error:nil];
-                }
-                /* If no other printer exists, leave CUPS without a default —
-                 * this is a valid CUPS state (no default printer configured). */
             }
+            if (newDefault
+                && ![mm setDefaultPrinterWithName:newDefault error:&eStep] && eStep)
+                [stepErrors addObject:[eStep localizedDescription]];
         }
 
+        [coordinator recordResultOfOperation:op target:bgNamem command:@"lpadmin"
+                                        done:YES failures:stepErrors];
+
         /* Report any step errors to the user (non-fatal: the main modify succeeded). */
-        if ([stepErrors count] > 0 && s->_modifyBgSeq == mySeq) {
+        if ([stepErrors count] > 0) {
             NSString *errMsg = [NSString stringWithFormat:
                 NSLocalizedString(@"Printer was modified, but some settings could not be applied:\n%@",
                                   @"Partial modify error"),
@@ -2515,7 +1715,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         dispatch_async(dispatch_get_main_queue(), ^{
             PMPrinterFormController *ss = weakSelf;
             if (!ss) return;
-            [ss invalidatePrinterInfoCache];
             [pcm refreshPrinters:nil];
         });
     });
@@ -2525,8 +1724,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
 - (IBAction)modifyProtocolPopupChanged:(id)sender
 {
-    _inCreateMode = NO;
-
     NSString *title = @"";
     if ([sender respondsToSelector:@selector(selectedItem)] &&
         [sender selectedItem] != nil)
@@ -2549,21 +1746,11 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         _modifyDefaultQueuePath = @"ipp/print";
     }
 
-    [self protocolPopupChanged:sender];
+    _modifyURITyped = NO;
+    [self updateModifyWindowURIFromConnectionFields];
 }
 
-- (IBAction)modifyConnectionFieldChanged:(id)sender
-{
-    _inCreateMode = NO;
-    [self connectionFieldChanged:sender];
-}
-
-- (IBAction)modifyPaperSizePopupChanged:(id)sender
-{
-    /* Paper Size is informational only — no action needed */
-}
-
-/* Driver-option popups (Phase 3).  Like Paper Size, these are informational:
+/* Driver-option popups.  Like Paper Size, these are informational:
  * the selection is read on save by _collectSelectedOptions.  The actions exist
  * so each popup is wired in Gorm exactly like Make / Model / Paper Size. */
 - (IBAction)modifyResolutionPopupChanged:(id)sender { (void)sender; }
@@ -2574,8 +1761,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 - (IBAction)modifyModelPopupChanged:(id)sender
 {
     NSInteger idx = [modifyModelPopUpButton indexOfSelectedItem];
-    _inCreateMode = NO;
-    [self updateModifyApplyButtonState];
     if (idx >= 0 && idx < [modifyModelPopUpButton numberOfItems])
         [modifyModelPopUpButton selectItemAtIndex:idx];
 
@@ -2584,23 +1769,29 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     if (idx > 0 && idx < (NSInteger)[_availableModels count]) {
         NSString *entry    = [_availableModels objectAtIndex:(NSUInteger)idx];
         NSString *modelKey = [self modelNameFromCUPSModelEntry:entry];
-        NSString *currentKw = [self _paperKeywordFromPopup:modifyPaperSizePopupButton]
-                              ?: @"Letter";
-        if ([modelKey length]) {
+        if (![modelKey length]) return;
+        NSString *printer = [self modifyWindowPrinterName];
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
             NSArray *sizes = [[PMCUPSClient sharedClient]
-                              getPaperSizesForDriverKey:modelKey];
-            if ([sizes count]) {
-                _paperSizes = sizes;
-                [self _populatePaperSizePopup:modifyPaperSizePopupButton
-                               currentKeyword:currentKw];
-            }
-        }
+                                 getPaperSizesForDriverKey:modelKey];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                /* Another model or printer may have been chosen meanwhile. */
+                if (![sizes count]
+                    || ![[self modifyWindowPrinterName] isEqualToString:printer]
+                    || ![[self modifyWindowModelName] isEqualToString:modelKey]) return;
+                NSString *paper =
+                    [self _paperKeywordFromPopup:self->modifyPaperSizePopupButton];
+                self->_paperSizes = sizes;
+                [self _populatePaperSizePopup:self->modifyPaperSizePopupButton
+                               currentKeyword:paper];
+            });
+        });
     }
 }
 
 /* ── Modify Make popup — mirrors Create Make/Model logic ─────────────
  *
- * _modifyAllAvailableModels: catalog snapshot set in _applyDriverLoadResult
+ * _modifyAllAvailableModels: catalog snapshot set in _showDriver:model:catalog:forPrinter:
  *   (includes __CURRENT_DRIVER__ placeholder at index 0)
  *
  * _populateModifyMakePopup: extracts unique makes → modifyMakePopupButton
@@ -2744,19 +1935,12 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     }
 
     if (!currentMake) {
-#ifdef DEBUG
-        NSLog(@"[Modify] No make match for model='%@' display='%@' — showing All",
-              currModel, currDisplay);
-#endif /* DEBUG */
         return;
     }
 
     NSInteger makeIdx = [modifyMakePopupButton indexOfItemWithTitle:currentMake];
     if (makeIdx >= 0) {
         [modifyMakePopupButton selectItemAtIndex:makeIdx];
-#ifdef DEBUG
-        NSLog(@"[Modify] Make pre-selected: '%@' (idx=%ld)", currentMake, (long)makeIdx);
-#endif /* DEBUG */
     }
 }
 
@@ -2764,15 +1948,8 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 {
     if (!make || ![make isKindOfClass:[NSString class]]) make = @"";
 
-#ifdef DEBUG
-    NSLog(@"[Modify] _filterModifyModelsForMake: make='%@' catalog=%lu entries",
-          make, (unsigned long)[_modifyAllAvailableModels count]);
-#endif /* DEBUG */
 
     if ([_modifyAllAvailableModels count] == 0) {
-#ifdef DEBUG
-        NSLog(@"[Modify] catalog empty — Make filter deferred until Phase2b completes");
-#endif /* DEBUG */
         return;
     }
 
@@ -2804,53 +1981,29 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         return;
     [modifyModelPopUpButton removeAllItems];
 
+    /* The model of the printer is selected only if it is in the list for sure:
+     * by its name or, if the name is not known, by the file of its PPD.
+     * Otherwise "Current driver: …" is, which changes nothing on saving. */
+    NSString *currD = _modifyWindowOriginalModelDisplayName ?: @"";
+    NSString *currBase = [[_modifyWindowOriginalModelName lastPathComponent]
+                             stringByDeletingPathExtension] ?: @"";
     NSInteger selIdx = 0;
     for (NSUInteger i = 0; i < [filtered count]; i++) {
         NSString *entry = [filtered objectAtIndex:i];
         NSString *dName = [self displayNameForCUPSModelEntry:entry];
         [modifyModelPopUpButton addItemWithTitle:dName];
+        if (i == 0 || selIdx != 0) continue;
 
-        if (i > 0 && selIdx == 0) {
-            NSString *mName = [self modelNameFromCUPSModelEntry:entry];
-            NSString *mBase = [[mName lastPathComponent] stringByDeletingPathExtension];
-            NSString *currM = _modifyWindowOriginalModelName ? _modifyWindowOriginalModelName : @"";
-            NSString *currMBase = [[currM lastPathComponent] stringByDeletingPathExtension];
-            NSString *currD = _modifyWindowOriginalModelDisplayName ? _modifyWindowOriginalModelDisplayName : @"";
-
-            BOOL match = NO;
-            /* 1. Exact ppd-name match */
-            if (!match && [currM length] &&
-                [mName caseInsensitiveCompare:currM] == NSOrderedSame) match = YES;
-            /* 2. Base filename match: "laserjet.ppd" matches "drv:///sample.drv/laserjet.ppd" */
-            if (!match && [currMBase length] &&
-                [mBase caseInsensitiveCompare:currMBase] == NSOrderedSame) match = YES;
-            /* 3. Entry contains currM (full path suffix) */
-            if (!match && [currM length] &&
-                [entry rangeOfString:currM options:NSCaseInsensitiveSearch].location != NSNotFound)
-                match = YES;
-            /* 4. Display name match */
-            if (!match && [currD length] &&
-                [dName caseInsensitiveCompare:currD] == NSOrderedSame) match = YES;
-            /* 5. Display name partial */
-            if (!match && [currD length] > 3 &&
-                [dName rangeOfString:currD options:NSCaseInsensitiveSearch].location != NSNotFound)
-                match = YES;
-
-            if (match) {
-                selIdx = (NSInteger)i;
-#ifdef DEBUG
-                NSLog(@"[Modify] Model pre-selected: '%@' (idx=%ld)", dName, (long)selIdx);
-#endif /* DEBUG */
-            }
-        }
+        NSString *base = [[[self modelNameFromCUPSModelEntry:entry] lastPathComponent]
+                             stringByDeletingPathExtension];
+        if ([currD length] > 0
+                ? [dName caseInsensitiveCompare:currD] == NSOrderedSame
+                : [currBase length] > 0
+                    && [base caseInsensitiveCompare:currBase] == NSOrderedSame)
+            selIdx = (NSInteger)i;
     }
 
     if ([modifyModelPopUpButton numberOfItems] > 0) {
-        /* If no match found (selIdx=0 = placeholder), and there are real models,
-         * select the first real model (idx=1) so the user sees a valid selection
-         * instead of "Current driver" which sends key=null. */
-        if (selIdx == 0 && [filtered count] > 1)
-            selIdx = 1;
         [modifyModelPopUpButton selectItemAtIndex:selIdx];
         [modifyModelPopUpButton synchronizeTitleAndSelectedItem];
     }
@@ -2860,8 +2013,6 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
 - (IBAction)modifyMakePopupChanged:(id)sender
 {
-    _inCreateMode = NO;
-
     /* Read make from sender directly — robust against outlet naming mismatches.
      * Same pattern as modifyProtocolPopupChanged: which had the same issue. */
     NSString *make = @"";
@@ -2874,12 +2025,10 @@ static NSCharacterSet *sPrinterNameForbidden(void)
 
 
     [self _filterModifyModelsForMake:make];
-    [self updateModifyApplyButtonState];
 }
 
 - (IBAction)deleteModifiedPrinter:(id)sender
 {
-    _inCreateMode = NO;
     NSString *name = [self modifyWindowPrinterName];
     if ([name length] == 0) {
         [_operationCoordinator showMessage:
@@ -2898,33 +2047,35 @@ static NSCharacterSet *sPrinterNameForbidden(void)
         NSLocalizedString(@"Cancel", @"Cancel button"), nil);
     if (choice != NSAlertDefaultReturn) return;
 
-    if (![_operationCoordinator confirmPrivilegeForOperation:
-            NSLocalizedString(@"Delete Printer", @"Privilege operation delete printer")
-                                                                 target:name
-                                                                command:@"lpadmin -x"]) return;
-    NSError *error = nil;
-    BOOL ok = [_printerManager deletePrinterWithName:name error:&error];
-    if (!ok) {
-        [_operationCoordinator showOperationResultWithSuccessMessage:nil
-                                                               error:error
-                                                               title:NSLocalizedString(
-                                                                   @"Delete Printer",
-                                                                   @"Delete printer title")];
-        return;
-    }
-    if (modifyWindow) [modifyWindow orderOut:sender];
-    [_printersController refreshPrinters:nil];
+    NSString *op = NSLocalizedString(@"Delete Printer",
+                                     @"Privilege operation delete printer");
+    if (![_operationCoordinator confirmPrivilegeForOperation:op
+                                                      target:name
+                                                     command:@"lpadmin -x"]) return;
+
+    /* After the changes still on their way, and without blocking the windows. */
+    PMPrinterManager       *manager     = _printerManager;
+    PMOperationCoordinator *coordinator = _operationCoordinator;
+    PMPrintersController   *printers    = _printersController;
+    dispatch_async(_writeQueue, ^{
+        NSError *error = nil;
+        BOOL ok = [manager deletePrinterWithName:name error:&error];
+        [coordinator recordResultOfOperation:op target:name command:@"lpadmin -x"
+                                        done:ok
+                                    failures:error ? @[ [error localizedDescription] ] : nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!ok)
+                [coordinator showOperationResultWithSuccessMessage:nil
+                                                             error:error
+                                                             title:op];
+            [printers refreshPrinters:nil];
+        });
+    });
+    [modifyWindow orderOut:sender];
 }
 
 - (IBAction)cancelModifyPrinter:(id)sender  { [modifyWindow orderOut:sender]; }
 - (IBAction)okModifyPrinter:(id)sender      { [self applyModifyChangesAndClose:YES sender:sender]; }
-
-- (IBAction)showModifiedPrinterQueue:(id)sender
-{
-    [[NSNotificationCenter defaultCenter]
-        postNotificationName:@"PMShowQueueForPrinter"
-                      object:[_printersController selectedPrinter]];
-}
 
 /* ═══════════════════════════════════════════════════════════════════
    NSTextFieldDelegate
@@ -2935,83 +2086,20 @@ static NSCharacterSet *sPrinterNameForbidden(void)
     id obj = [notification object];
     if (obj == createHostTextField || obj == createPortTextField ||
         obj == createQueuePathTextField) {
-        /* URI source fields changed — rebuild URI display and validate. */
+
+        _createURITyped = NO;
         [self refreshCreatePrinterDeviceURI];
-        [self updateCreateApplyButtonState];
         return;
     }
-    if (obj == createNameTextField) {
-        /* Name field: only validate — no URI rebuild needed. */
-        [self updateCreateApplyButtonState];
-        return;
-    }
+    if (obj == createDeviceURITextField) _createURITyped = YES;
+
     if (obj == modifyHostNameTextField || obj == modifyPortTextField ||
-        obj == modifyQueuePathTextField)
+        obj == modifyQueuePathTextField) {
+        _modifyURITyped = NO;
         [self updateModifyWindowURIFromConnectionFields];
-    [self updateModifyApplyButtonState];
+    }
+    if (obj == modifyURITextField) _modifyURITyped = YES;
 }
 
-/* ═══════════════════════════════════════════════════════════════════
-   PMPrinterManagerDelegate
-   ═══════════════════════════════════════════════════════════════════ */
-
-- (void)printerManager:(PMPrinterManager *)manager
-    didUpdatePrinters:(NSArray *)printers
-                error:(NSError *)error  { /* handled by PMPrintersController */ }
-
-- (void)printerManager:(PMPrinterManager *)manager
-    didUpdateDevices:(NSArray *)devices
-              models:(NSArray *)models
-               error:(NSError *)error
-{
-    [self updateCreatePrinterWindowWithDevices:devices models:models error:error];
-}
-
-- (void)printerManager:(PMPrinterManager *)manager
-   didCompleteOperation:(NSString *)operation
-             succeeded:(BOOL)succeeded
-                 error:(NSError *)error  { /* handled by PMPrintersController */ }
-
-/* ═══════════════════════════════════════════════════════════════════
-   NSTableViewDataSource (ModifyPrinter types table — read-only)
-   ═══════════════════════════════════════════════════════════════════ */
-
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView
-{
-    return (NSInteger)[_availableDevices count];
-}
-
-- (id)tableView:(NSTableView *)tableView
-    objectValueForTableColumn:(NSTableColumn *)column
-                          row:(NSInteger)row
-{
-    if (row < 0 || row >= (NSInteger)[_availableDevices count]) return @"";
-    PMDevice *device = [_availableDevices objectAtIndex:(NSUInteger)row];
-    return ([device info] ? [device info] : [device makeAndModel]);
-}
-
-/* ═══════════════════════════════════════════════════════════════════
-   Dealloc
-   ═══════════════════════════════════════════════════════════════════ */
-
-- (void)dealloc
-{
-#if !__has_feature(objc_arc)
-    /* Release all retained instance variables — GNUstep uses MRC. */
-    [_availableDevices                  release];
-    [_availableModels                   release];
-    [_allAvailableModels                release];
-    [_modifyAllAvailableModels          release];
-    [_paperSizes                        release];
-    [_modifyDefaultQueuePath            release];
-    [_cachedPrinterInfoName             release];
-    [_cachedPrinterInfo                 release];
-    [_cachedPrinterInfoTime             release];
-    [_modifyWindowOriginalModelName     release];
-    [_modifyWindowOriginalModelDisplayName release];
-    [_modifyOptionPopups                release];
-    [super dealloc];
-#endif
-}
 
 @end

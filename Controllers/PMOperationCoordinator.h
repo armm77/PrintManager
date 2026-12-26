@@ -44,6 +44,15 @@ NS_ASSUME_NONNULL_BEGIN
                               target:(NSString *)target
                              command:(NSString *)command;
 
+/** Writes in the audit log how an authorized operation ended. `failures` has
+ *  the messages of what went wrong; `done` tells whether the main change was
+ *  made in spite of them. Can be called from any thread. */
+- (void)recordResultOfOperation:(NSString *)operation
+                         target:(NSString *)target
+                        command:(NSString *)command
+                           done:(BOOL)done
+                       failures:(nullable NSArray *)failures;
+
 /** Show the result of an operation in an alert sheet. */
 - (void)showOperationResultWithSuccessMessage:(nullable NSString *)successMessage
                                         error:(nullable NSError *)error
@@ -57,5 +66,6 @@ NS_ASSUME_NONNULL_BEGIN
  *  content can exceed the height of an alert panel — e.g. the audit log. */
 - (void)showScrollableText:(NSString *)text title:(NSString *)title;
 
-NS_ASSUME_NONNULL_END
 @end
+
+NS_ASSUME_NONNULL_END

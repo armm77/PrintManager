@@ -19,5 +19,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)resourceExistsInMainBundle:(NSString *)resourceName;
 
 
-NS_ASSUME_NONNULL_END
 @end
+
+NS_ASSUME_NONNULL_END

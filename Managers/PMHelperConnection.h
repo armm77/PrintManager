@@ -51,12 +51,6 @@ NS_ASSUME_NONNULL_BEGIN
                                params:(nullable NSDictionary *)params
                                 error:(NSError * _Nullable *)error;
 
-/** Convenience: send a job-targeted action (delete-job, hold-job, resume-job).
- *  Uses 'job' key instead of 'printer'. */
-- (nullable NSDictionary *)sendAction:(NSString *)action
-                                  job:(NSString *)jobID
-                                error:(NSError * _Nullable *)error;
-
 /** Returns YES if the daemon socket file exists and is a socket.
  *  Does NOT verify that the daemon is actually running. */
 + (BOOL)daemonSocketAvailable;

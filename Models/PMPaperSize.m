@@ -9,7 +9,6 @@
 */
 
 #import "PMPaperSize.h"
-#import "PMMemory.h"
 
 @implementation PMPaperSize
 
@@ -105,15 +104,6 @@
             return ps;
     }
     return nil;
-}
-
-- (void)dealloc
-{
-#if !__has_feature(objc_arc)
-    [_keyword     release];
-    [_displayName release];
-    [super dealloc];
-#endif
 }
 
 @end
