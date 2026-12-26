@@ -21,7 +21,6 @@
 
 #if defined(__FreeBSD__) || defined(__DragonFly__)
 #  define PM_DEFAULT_CONFDIR     "/usr/local/etc/cups"
-#  define PM_DEFAULT_DATADIR     "/usr/local/share/cups"
 #  define PM_DEFAULT_LIBEXECDIR  "/usr/local/libexec/PrintManager"
 #  define PM_DEFAULT_RUNDIR      "/var/run/printmanager"
 #  define PM_START_COMMAND       "sudo service printmanagerd start"
@@ -29,7 +28,6 @@
 #  define PM_ADD_USER_COMMAND    "sudo pw groupmod lpadmin -m"
 #else
 #  define PM_DEFAULT_CONFDIR     "/etc/cups"
-#  define PM_DEFAULT_DATADIR     "/usr/share/cups"
 #  define PM_DEFAULT_LIBEXECDIR  "/usr/libexec/PrintManager"
 #  define PM_DEFAULT_RUNDIR      "/run/printmanager"
 #  define PM_START_COMMAND       "sudo systemctl start printmanagerd"
@@ -37,14 +35,10 @@
 #  define PM_ADD_USER_COMMAND    "sudo usermod -aG lpadmin"
 #endif
 
-/* CUPS: ppd/ and lpoptions; and data/, with the test pages. */
+/* CUPS: ppd/ and lpoptions. */
 #ifndef PM_CUPS_CONFDIR
 #  define PM_CUPS_CONFDIR  PM_DEFAULT_CONFDIR
 #endif
-#ifndef PM_CUPS_DATADIR
-#  define PM_CUPS_DATADIR  PM_DEFAULT_DATADIR
-#endif
-
 /* printmanagerd: the program and the directory of its socket. */
 #ifndef PM_LIBEXECDIR
 #  define PM_LIBEXECDIR    PM_DEFAULT_LIBEXECDIR

@@ -1,0 +1,117 @@
+%
+%   Project: PrintManager
+%   Module:  TestPage
+%   Copyright (C) 2026 Andres Morales
+%   This program is free software; you can redistribute it and/or modify
+%   it under the terms of the GNU General Public License as published by
+%   the Free Software Foundation; either version 2 of the License, or
+%   (at your option) any later version.
+%
+% The test page. PMTestPage writes before it the texts, in ISO Latin 1:
+%   /Title (...) def   /Rows [ [(label) (value)] ... ] def
+% It takes the size of the paper from the printer.
+
+/latin {        % name size -> font of that size, in ISO Latin 1
+    exch findfont dup length dict begin
+        { 1 index /FID ne { def } { pop pop } ifelse } forall
+        /Encoding ISOLatin1Encoding def
+        currentdict
+    end
+    /TestFont exch definefont exch scalefont
+} bind def
+
+/fitshow {      % string -> shown, with a smaller font if it is too wide
+    dup stringwidth pop dup width gt
+        { width exch div dup scale show } { pop show } ifelse
+} bind def
+
+gsave
+clippath pathbbox grestore
+/top exch def /right exch def /bottom exch def /left exch def
+
+% The frame is what the printer can reach: all its sides should be seen.
+0 setgray 1 setlinewidth
+left 1 add bottom 1 add right left sub 2 sub top bottom sub 2 sub rectstroke
+
+/left   left   36 add def
+/right  right  36 sub def
+/bottom bottom 36 add def
+/top    top    36 sub def
+/width  right left sub def
+
+% Texts
+/Helvetica-Bold 26 latin setfont
+left top 26 sub moveto gsave Title fitshow grestore
+left top 38 sub width 2 rectfill
+/y top 62 sub def
+Rows {
+    aload pop
+    /Helvetica 12 latin setfont      left 110 add y moveto show
+    /Helvetica-Bold 12 latin setfont left         y moveto show
+    /y y 18 sub def
+} forall
+
+% Greys, from black to white
+/y y 40 sub def
+/step width 11 div def
+0 1 10 {
+    /i exch def
+    i 10 div setgray
+    left i step mul add y step 36 rectfill
+} for
+0 setgray 0.5 setlinewidth
+left y width 36 rectstroke
+
+% The three primary colours and black: greys in a printer without colour
+/y y 34 sub def
+/step width 4 div def
+[ [0 1 1 0] [1 0 1 0] [1 1 0 0] [0 0 0 1] ] {
+    aload pop setcmykcolor
+    left y step 24 rectfill
+    /left left step add def
+} forall
+/left right width sub def
+0 setgray
+
+% Letters of several sizes
+/y y 28 sub def
+[ 6 8 10 14 18 ] {
+    /size exch def
+    /Times-Roman size latin setfont
+    /y y size 1.3 mul sub def
+    left y moveto
+    (ABCDEFGHIJKLM abcdefghijklm 0123456789 \341\351\355\363\372 \361 \374 \347)
+    gsave fitshow grestore
+} forall
+
+% Fine lines, as far as there is room
+/y y 24 sub def
+/size y bottom sub 24 sub width 2 div 2 copy gt { exch } if pop def
+size 40 gt {
+    0.25 setlinewidth
+    0 5 90 {
+        gsave left y size sub translate rotate
+        0 0 moveto size 0 lineto stroke grestore
+    } for
+    % and closer and closer together
+    /x left size add 40 add def
+    /gap 4 def
+    { x right gt { exit } if
+      x y size sub moveto x y lineto stroke
+      /x x gap add def
+      /gap gap 0.985 mul dup 1 lt { pop 1 } if def
+    } loop
+} if
+
+% A rule of 10 centimetres
+/cm 72 2.54 div def
+0.5 setlinewidth
+cm 10 mul 36 add width lt {
+left bottom moveto cm 10 mul 0 rlineto stroke
+0 1 10 { cm mul left add bottom moveto 0 6 rlineto stroke } for
+/Helvetica 9 latin setfont
+left cm 10 mul add 6 add bottom moveto (10 cm) show
+} if
+
+showpage
+%%EOF

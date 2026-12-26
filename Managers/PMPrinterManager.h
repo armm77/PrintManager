@@ -13,6 +13,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@class PMPrinter;
 @class PMPrivilegedHelperClient;
 
 @interface PMPrinterManager : NSObject
@@ -53,7 +54,8 @@ NS_ASSUME_NONNULL_BEGIN
 /** Reads PPD keys for a printer via the daemon (can read root-owned PPD files).
  *  Returns dict with keys: NickName, ModelName, PCFileName, DefaultPageSize */
 - (NSDictionary *)readPPDForPrinterName:(NSString *)name;
-- (BOOL)printTestPageForPrinter:(NSString *)name error:(NSError * _Nullable * _Nullable)error;
+/** Any user may print it: it goes straight to CUPS. */
+- (BOOL)printTestPageForPrinter:(PMPrinter *)printer error:(NSError * _Nullable * _Nullable)error;
 
 /** Reads the full PPD option set for a printer via the daemon.
  *  Returns an array of { keyword, label, default, choices } dictionaries. */

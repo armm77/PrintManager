@@ -752,6 +752,15 @@ static NSString *PMStringOf(ipp_attribute_t *attr)
     return [cap componentsJoinedByString:@" "];
 }
 
+- (NSSize)sizeOfPaper:(NSString *)keyword
+{
+    pwg_media_t *media = pwgMediaForPPD([keyword UTF8String]);
+    if (!media) return NSZeroSize;
+    /* CUPS has them in hundredths of a millimetre. */
+    return NSMakeSize(round(media->width  * 72.0 / 2540.0),
+                      round(media->length * 72.0 / 2540.0));
+}
+
 - (BOOL)printFile:(NSString *)filePath
         toprinter:(NSString *)printerName
             title:(NSString *)title

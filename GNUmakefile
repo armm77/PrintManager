@@ -54,6 +54,7 @@ PrintManager_HEADER_FILES = \
     Managers/PMHelperConnection.h \
     Managers/PMCUPSClient.h \
     Managers/PMModelCatalog.h \
+    Managers/PMTestPage.h \
     Managers/PMPrinterManager.h \
     Managers/PMQueueManager.h \
     Models/PMPrinter.h \
@@ -81,6 +82,7 @@ PrintManager_OBJC_FILES = \
     Managers/PMHelperConnection.m \
     Managers/PMCUPSClient.m \
     Managers/PMModelCatalog.m \
+    Managers/PMTestPage.m \
     Managers/PMPrinterManager.m \
     Managers/PMQueueManager.m \
     Models/PMPrinter.m \
@@ -105,6 +107,7 @@ PrintManager_RESOURCE_FILES = \
     Resources/create.tiff \
     Resources/pause.tiff \
     Resources/test.tiff \
+    Resources/TestPage.ps \
     Resources/queue.tiff
 
 # ── Localized resource files ───────────────────────────────────────────────────

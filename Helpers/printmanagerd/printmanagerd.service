@@ -62,10 +62,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 #   Can break libffi closures used by some Foundation/runtime paths. Test.
 #
 # PrivateTmp=yes
-#   DO NOT enable with the current test-page flow: the app writes the test
-#   page to /tmp/printmanager-test-page and asks the daemon to print it.
-#   PrivateTmp gives the daemon its own /tmp (and /var/tmp), so it would not
-#   see the app's file. Enable only after the daemon generates its own page.
+#   The daemon does not use /tmp. Not tested yet.
 
 [Install]
 WantedBy=multi-user.target

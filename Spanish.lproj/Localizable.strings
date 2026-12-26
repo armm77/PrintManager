@@ -43,7 +43,6 @@
 "Modify" = "Modificar";
 "Modify Printer" = "Modificar impresora";
 "Modify Printer - %@" = "Modificar impresora - %@";
-"No CUPS test page file found and PrintManager could not create a temporary test page." = "CUPS no tiene página de prueba y PrintManager no ha podido crear una temporal.";
 "No models found" = "No hay modelos";
 "No printer selected" = "Ninguna impresora seleccionada";
 "No queued jobs." = "No hay trabajos en cola.";
@@ -61,6 +60,13 @@
 "Printer name is required." = "Falta el nombre de la impresora.";
 "Printer was created, but some settings could not be applied:\n%@" = "La impresora se ha creado, pero no se han podido aplicar algunos ajustes:\n%@";
 "Printer was modified, but some settings could not be applied:\n%@" = "La impresora se ha modificado, pero no se han podido aplicar algunos ajustes:\n%@";
+"PrintManager Test Page" = "Página de prueba de PrintManager";
+"Printer:" = "Impresora:";
+"Model:" = "Modelo:";
+"Location:" = "Ubicación:";
+"Host:" = "Equipo:";
+"Date:" = "Fecha:";
+"The test page could not be created." = "No se ha podido crear la página de prueba.";
 "Printers" = "Impresoras";
 "Printing" = "Imprimiendo";
 "Printing is paused" = "Impresión en pausa";

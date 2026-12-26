@@ -25,6 +25,7 @@ Managers/
   PMAuditLogger               — Append-only operation log
   PMDiagnosticsManager        — Environment and CUPS diagnostics
   PMCUPSClient                — Direct access to CUPS through libcups
+  PMTestPage                  — The page to test a printer
   PMModelCatalog              — List of drivers: built-in, saved and from CUPS
   PMPrivilegedHelperClient    — Client proxy to printmanagerd over its Unix socket
   PMHelperConnection          — Unix-domain-socket transport + JSON framing
@@ -90,7 +91,8 @@ make install
 ```
 
 On FreeBSD use `gmake`, and install CUPS first with `pkg install cups`. Printing
-text, images or PDF, the test page included, also needs `cups-filters`.
+text, images or PDF also needs `cups-filters`; and so does the test page, which
+is PostScript, unless the printer takes PostScript.
 
 ## Installing the daemon
 

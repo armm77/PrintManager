@@ -58,7 +58,7 @@ typedef NS_ENUM(NSInteger, PMPrinterManagerError) {
     /** Required CUPS command (lpadmin, etc.) was not found. */
     PMPrinterErrorCommandNotFound       = 31,
     /** No test page file found and temporary file could not be created. */
-    PMPrinterErrorTestPageNotFound      = 32,
+    PMPrinterErrorTestPageNotCreated    = 32,
 };
 
 

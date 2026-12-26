@@ -94,6 +94,10 @@ typedef struct _http_s http_t;
 
 /* ── Printing and jobs ───────────────────────────────────────────── */
 
+/** The size in points of a paper, given its PPD keyword; NSZeroSize if CUPS
+ *  does not know it. */
+- (NSSize)sizeOfPaper:(NSString *)keyword;
+
 /**
  * Submits a print job via cupsPrintFile2().
  * Does NOT require root — any user can submit jobs.

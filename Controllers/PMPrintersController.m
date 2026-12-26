@@ -310,13 +310,13 @@
 
 - (IBAction)printTestPage:(id)sender
 {
-    NSString *name = [[self selectedPrinter] name];
-    if (!name) return;
+    PMPrinter *printer = [[self selectedPrinter] copy];
+    if (!printer) return;
     PMPrinterManager       *manager     = _printerManager;
     PMOperationCoordinator *coordinator = _operationCoordinator;
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *error = nil;
-        if ([manager printTestPageForPrinter:name error:&error]) return;
+        if ([manager printTestPageForPrinter:printer error:&error]) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             [coordinator showOperationResultWithSuccessMessage:nil
                                                          error:error
