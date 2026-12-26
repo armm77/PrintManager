@@ -133,6 +133,16 @@ sudo Packaging/scripts/printmanager-rollback-daemon.sh --remove
   one with it takes some 4 seconds.
 - The list only has the printers that somebody has created. Those that Linux
   detects by itself, which `lpstat -e` shows, are in *Found*.
+- **A deleted printer comes back** — on Debian, `cups-browsed` creates the
+  printers that it sees on the network, and creates them again if they are
+  deleted. Their address starts with `implicitclass:`. To have only those that you
+  create, stop it, and delete the printer once more if it is still there:
+
+  ```sh
+  sudo systemctl disable --now cups-browsed
+  ```
+
+  *Found* does not need it.
 
 ## Security
 
