@@ -46,11 +46,11 @@
 "Type:" = "Tipo:";
 "Status:" = "Estado:";
 "Printer Queue" = "Cola de impresión";
-"Application" = "Aplicación";
+"Status" = "Estado";
 "Owner" = "Usuario";
 "Pages" = "Págs.";
 "Size" = "Tamaño";
-"Feed" = "Papel";
+"Paper" = "Papel";
 
 /* Create and Modify */
 "Create Printer" = "Crear impresora";

@@ -15,16 +15,13 @@
 - (instancetype)copyWithZone:(NSZone *)zone
 {
     PMPrintJob *copy = [[[self class] allocWithZone:zone] init];
-    copy.jobID           = _jobID;
-    copy.printerName     = _printerName;
-    copy.owner           = _owner;
-    copy.title           = _title;
-    copy.status          = _status;
-    copy.applicationName = _applicationName;
-    copy.pages           = _pages;
-    copy.feed            = _feed;
-    copy.submittedAt     = _submittedAt;
-    copy.sizeBytes       = _sizeBytes;
+    copy.jobID  = _jobID;
+    copy.owner  = _owner;
+    copy.title  = _title;
+    copy.status = _status;
+    copy.paper  = _paper;
+    copy.pages  = _pages;
+    copy.sizeKB = _sizeKB;
     return copy;
 }
 

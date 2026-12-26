@@ -20,6 +20,7 @@
 "Create Printer" = "Crear impresora";
 "Current driver: %@" = "Controlador actual: %@";
 "Current driver: unchanged" = "Controlador actual: sin cambios";
+"Default" = "Predet.";
 "Delete" = "Eliminar";
 "Delete Job" = "Eliminar trabajo";
 "Delete Print Job" = "Eliminar trabajo de impresión";

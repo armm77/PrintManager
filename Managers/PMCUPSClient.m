@@ -183,8 +183,15 @@
     return printers;
 }
 
-/* ── Print jobs ──────────────────────────────────────────────────── */
+static NSString *PMStringOf(ipp_attribute_t *attr)
+{
+    const char *value = ippGetString(attr, 0, NULL);
+    return (value ? [NSString stringWithUTF8String:value] : nil) ?: @"";
+}
 
+/* The jobs not done yet; those of all the printers if there is no name.
+ * cupsGetJobs2() gives neither the pages nor the paper, so the request is sent
+ * directly. */
 - (nullable NSArray<PMPrintJob *> *)getJobsForPrinter:(nullable NSString *)printerName
                                                 error:(NSError **)error
 {
@@ -195,65 +202,72 @@
         return nil;
     }
 
-    cups_job_t *jobs    = NULL;
-    const char *dest    = printerName ? [printerName UTF8String] : NULL;
-    int         numJobs = cupsGetJobs2(http, &jobs, dest,
-                                       0, CUPS_WHICHJOBS_ACTIVE);
+    static const char * const requested[] = {
+        "job-id", "job-name", "job-originating-user-name", "job-state",
+        "job-k-octets", "job-impressions", "job-impressions-completed",
+        "job-media-sheets-completed", "media", "PageSize"
+    };
+    char uri[HTTP_MAX_URI] = "ipp://localhost/";
+    if (printerName)
+        httpAssembleURIf(HTTP_URI_CODING_ALL, uri, sizeof(uri), "ipp", NULL,
+                         "localhost", 0, "/printers/%s", [printerName UTF8String]);
+    ipp_t *request = ippNewRequest(IPP_OP_GET_JOBS);
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI,
+                 "printer-uri", NULL, uri);
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_NAME,
+                 "requesting-user-name", NULL, cupsUser());
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_KEYWORD,
+                 "which-jobs", NULL, "not-completed");
+    ippAddStrings(request, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes",
+                  (int)(sizeof(requested) / sizeof(requested[0])), NULL, requested);
 
-    if (numJobs < 0) {
+    ipp_t *response = cupsDoRequest(http, request, "/");
+    httpClose(http);
+    if (!response || ippGetStatusCode(response) > PM_IPP_OK) {
         if (error) *error = [self cupsLastError];
-        httpClose(http);
+        ippDelete(response);
         return nil;
     }
 
-    NSMutableArray *result = [NSMutableArray arrayWithCapacity:(NSUInteger)numJobs];
-
-    for (int i = 0; i < numJobs; i++) {
-        cups_job_t *j   = &jobs[i];
-        PMPrintJob *job = [[PMPrintJob alloc] init];
-
-        [job setJobID:[NSString stringWithFormat:@"%d", j->id]];
-        [job setPrinterName:j->dest
-            ? [NSString stringWithUTF8String:j->dest]
-            : (printerName ? printerName : @"")];
-        [job setOwner:j->user  ? [NSString stringWithUTF8String:j->user]  : @""];
-        [job setTitle:j->title ? [NSString stringWithUTF8String:j->title] : @""];
-        [job setSizeBytes:j->size];
-
-        NSString *statusStr;
-        switch (j->state) {
-            case IPP_JSTATE_PENDING:    statusStr = @"pending";    break;
-            case IPP_JSTATE_HELD:       statusStr = @"held";       break;
-            case IPP_JSTATE_PROCESSING: statusStr = @"processing"; break;
-            case IPP_JSTATE_STOPPED:    statusStr = @"stopped";    break;
-            case IPP_JSTATE_CANCELED:   statusStr = @"canceled";   break;
-            case IPP_JSTATE_ABORTED:    statusStr = @"aborted";    break;
-            case IPP_JSTATE_COMPLETED:  statusStr = @"completed";  break;
-            default:                    statusStr = @"unknown";    break;
+    NSMutableArray *jobs = [NSMutableArray array];
+    PMPrintJob     *job  = nil;
+    for (ipp_attribute_t *attr = ippFirstAttribute(response); attr;
+         attr = ippNextAttribute(response)) {
+        const char *name = ippGetName(attr);
+        if (!name || ippGetGroupTag(attr) != IPP_TAG_JOB) {
+            job = nil;      /* what separates a job from the next one */
+            continue;
         }
-        [job setStatus:statusStr];
-        [job setApplicationName:@"CUPS"];
-        [job setFeed:@"Default"];
-
-        if (j->completed_time > 0) {
-            static NSDateFormatter *sJobFmt = nil;
-            static dispatch_once_t sJobFmtOnce;
-            dispatch_once(&sJobFmtOnce, ^{
-                sJobFmt = [[NSDateFormatter alloc] init];
-                [sJobFmt setDateStyle:NSDateFormatterShortStyle];
-                [sJobFmt setTimeStyle:NSDateFormatterShortStyle];
-            });
-            NSDate *date = [NSDate dateWithTimeIntervalSince1970:
-                            (NSTimeInterval)j->completed_time];
-            [job setSubmittedAt:[sJobFmt stringFromDate:date]];
+        if (!job) {
+            job = [[PMPrintJob alloc] init];
+            [jobs addObject:job];
         }
 
-        [result addObject:job];
+        if (strcmp(name, "job-id") == 0)
+            [job setJobID:[NSString stringWithFormat:@"%d", ippGetInteger(attr, 0)]];
+        else if (strcmp(name, "job-name") == 0)
+            [job setTitle:PMStringOf(attr)];
+        else if (strcmp(name, "job-originating-user-name") == 0)
+            [job setOwner:PMStringOf(attr)];
+        else if (strcmp(name, "job-k-octets") == 0)
+            [job setSizeKB:ippGetInteger(attr, 0)];
+        /* How many pages it has or, if not known, how many are printed. */
+        else if (strcmp(name, "job-impressions") == 0
+                 || strcmp(name, "job-impressions-completed") == 0
+                 || strcmp(name, "job-media-sheets-completed") == 0)
+            [job setPages:MAX([job pages], ippGetInteger(attr, 0))];
+        else if (strcmp(name, "media") == 0 || strcmp(name, "PageSize") == 0)
+            [job setPaper:[self _ppdKeywordForPWGKeyword:PMStringOf(attr)]];
+        else if (strcmp(name, "job-state") == 0)
+            switch (ippGetInteger(attr, 0)) {
+                case IPP_JSTATE_PENDING:    [job setStatus:@"pending"];    break;
+                case IPP_JSTATE_HELD:       [job setStatus:@"held"];       break;
+                case IPP_JSTATE_PROCESSING: [job setStatus:@"processing"]; break;
+                case IPP_JSTATE_STOPPED:    [job setStatus:@"stopped"];    break;
+            }
     }
-
-    cupsFreeJobs(numJobs, jobs);
-    httpClose(http);
-    return result;
+    ippDelete(response);
+    return jobs;
 }
 
 /* ── Drivers ─────────────────────────────────────────────────────── */

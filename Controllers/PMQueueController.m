@@ -68,19 +68,18 @@
     [queueJobsTableView setDataSource:self];
     [queueJobsTableView setDelegate:self];
     PMSetupTable(queueJobsTableView,
-                 @[ @"Name", @"Application", @"Owner", @"Pages", @"Size", @"Feed" ],
+                 @[ @"Name", @"Status", @"Owner", @"Pages", @"Size", @"Paper" ],
                  widths, NSMakeRect(8.0, 8.0, 526.0, 121.0));
 }
 
 
 /* ── Size formatting ─────────────────────────────────────────────── */
 
-- (NSString *)formattedSizeForBytes:(NSInteger)bytes
+- (NSString *)formattedSizeForKB:(NSInteger)size
 {
-    if (bytes <= 0) return @"—";
-    if (bytes < 1024) return [NSString stringWithFormat:@"%ld B", (long)bytes];
-    if (bytes < 1024*1024) return [NSString stringWithFormat:@"%.1f KB", bytes/1024.0];
-    return [NSString stringWithFormat:@"%.1f MB", bytes/(1024.0*1024.0)];
+    if (size <= 0) return @"-";
+    if (size < 1024) return [NSString stringWithFormat:@"%ld KB", (long)size];
+    return [NSString stringWithFormat:@"%.1f MB", size / 1024.0];
 }
 
 /* ── Window display ───────────────────────────────────────────────── */
@@ -307,7 +306,7 @@
     NSString *target = [self queueCommandTargetForJob:job];
     if ([target length] == 0) return;
     if (paused) { [_heldQueueJobTargets addObject:target]; [job setStatus:@"held"];   }
-    else        { [_heldQueueJobTargets removeObject:target]; [job setStatus:@"queued"]; }
+    else        { [_heldQueueJobTargets removeObject:target]; [job setStatus:@"pending"]; }
 }
 
 - (void)applyRememberedQueueJobStates
@@ -447,12 +446,15 @@
     PMPrintJob *job = [_printJobs objectAtIndex:(NSUInteger)row];
     NSString *ident = [column identifier];
     if ([ident isEqualToString:@"Name"])        return ([job title] ?: @"");
-    if ([ident isEqualToString:@"Application"]) return ([job applicationName] ?: @"");
+    if ([ident isEqualToString:@"Status"])
+        return [self isQueueJobPaused:job] ? NSLocalizedString(@"Paused", @"Print job state")
+                                           : PMJobStatusText([job status]);
     if ([ident isEqualToString:@"Owner"])       return ([job owner] ?: @"");
-    if ([ident isEqualToString:@"Pages"])       return ([job pages] ?: @"-");
-    if ([ident isEqualToString:@"Size"])        return [self formattedSizeForBytes:[job sizeBytes]];
-    if ([ident isEqualToString:@"Feed"])
-        return NSLocalizedStringFromTable([job feed] ?: @"", @"Windows", nil);
+    if ([ident isEqualToString:@"Pages"])       return [job pages] > 0
+        ? [NSString stringWithFormat:@"%ld", (long)[job pages]] : @"-";
+    if ([ident isEqualToString:@"Size"])        return [self formattedSizeForKB:[job sizeKB]];
+    if ([ident isEqualToString:@"Paper"])
+        return [job paper] ?: NSLocalizedString(@"Default", @"Paper of a print job");
     return @"";
 }
 

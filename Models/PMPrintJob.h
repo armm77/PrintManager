@@ -15,15 +15,14 @@ NS_ASSUME_NONNULL_BEGIN
 @interface PMPrintJob : NSObject <NSCopying>
 
 @property (nonatomic, copy) NSString *jobID;
-@property (nonatomic, copy) NSString *printerName;
 @property (nonatomic, copy) NSString *owner;
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSString *status;
-@property (nonatomic, copy) NSString *applicationName;
-@property (nonatomic, copy) NSString *pages;
-@property (nonatomic, copy) NSString *feed;
-@property (nonatomic, copy) NSString *submittedAt;
-@property (nonatomic, assign) NSInteger sizeBytes;
+/** The name of the paper, such as "A4"; nil for the one of the printer. */
+@property (nonatomic, copy, nullable) NSString *paper;
+/** How many pages it has; 0 if CUPS does not know. */
+@property (nonatomic, assign) NSInteger pages;
+@property (nonatomic, assign) NSInteger sizeKB;
 
 @end
 

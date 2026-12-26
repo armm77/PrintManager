@@ -161,8 +161,7 @@ NSString *PMJobStatusText(NSString *status)
         return NSLocalizedString(@"Aborted", @"Print job state");
     if ([status isEqualToString:@"completed"])
         return NSLocalizedString(@"Completed", @"Print job state");
-    if ([status length] == 0 || [status isEqualToString:@"processing"]
-        || [status isEqualToString:@"queued"])
+    if ([status length] == 0 || [status isEqualToString:@"processing"])
         return NSLocalizedString(@"Printing", @"Selected print job printing status");
     return status;
 }
