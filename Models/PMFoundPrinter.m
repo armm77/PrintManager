@@ -65,7 +65,7 @@ static NSString *PMDeviceIDField(NSString *deviceID, NSArray<NSString *> *names)
 
 - (NSString *)place
 {
-    /* What Bonjour gives as host is the name of the printer. */
+    if ([PMDeviceURI URIIsBonjour:_URI]) return @"Bonjour";
     if ([PMDeviceURI URINeedsHost:_URI]) return [PMDeviceURI hostOfURI:_URI];
     return [[[_URI componentsSeparatedByString:@":"] objectAtIndex:0] uppercaseString];
 }

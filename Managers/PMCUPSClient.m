@@ -9,6 +9,7 @@
 */
 
 #import "PMCUPSClient.h"
+#import "../Models/PMDeviceURI.h"
 #import "../Models/PMErrorDomain.h"
 #import "../Models/PMPaperSize.h"
 #import "../Helpers/printmanagerd/PMPlatform.h"
@@ -86,6 +87,19 @@
 
 /* ── Printers ────────────────────────────────────────────────────── */
 
+/* Whether CUPS only knows of a printer because it has seen it on the network,
+ * as it does on Linux with Avahi: nobody has created it, so it can neither be
+ * modified nor deleted. On being used it gets a queue for a minute. */
+static BOOL PMIsOnlyDetected(cups_dest_t *dest)
+{
+    const char *type      = cupsGetOption("printer-type",
+                                          dest->num_options, dest->options);
+    const char *temporary = cupsGetOption("printer-is-temporary",
+                                          dest->num_options, dest->options);
+    return (type && (strtoul(type, NULL, 10) & CUPS_PRINTER_DISCOVERED))
+        || (temporary && strcmp(temporary, "true") == 0);
+}
+
 - (nullable NSArray<PMPrinter *> *)getPrintersWithError:(NSError **)error
 {
     http_t *http = [self newConnection];
@@ -111,6 +125,7 @@
 
     for (int i = 0; i < numDests; i++) {
         cups_dest_t *d = &dests[i];
+        if (PMIsOnlyDetected(d)) continue;
         PMPrinter *p   = [[PMPrinter alloc] initWithName:
                           [NSString stringWithUTF8String:d->name]];
 
@@ -472,26 +487,68 @@ static NSString *PMStringOf(ipp_attribute_t *attr)
     return vals;
 }
 
-- (nullable NSString *)getPaperSizeOfDeviceURI:(NSString *)deviceURI
+/* A connection for IPP to the printer of an address, and the URI to ask it
+ * with. NULL if the printer has no IPP or does not answer. */
+- (http_t *)connectionToDeviceURI:(NSString *)deviceURI printerURI:(NSString **)printerURI
 {
     char scheme[32], user[256], host[256], resource[1024], uri[1024];
     int  port = 0;
+
+    /* CUPS finds out the host of those of Bonjour, but not with "dnssd://". */
+    if ([PMDeviceURI URIIsBonjour:deviceURI]) {
+        if ([deviceURI rangeOfString:@"._ipp"].location == NSNotFound) return NULL;
+        if ([deviceURI hasPrefix:@"dnssd:"])
+            deviceURI = [([deviceURI rangeOfString:@"._ipps."].location == NSNotFound
+                             ? @"ipp" : @"ipps") stringByAppendingString:
+                                [deviceURI substringFromIndex:[@"dnssd" length]]];
+        cups_dest_t *dest = cupsGetDestWithURI(NULL, [deviceURI UTF8String]);
+        if (!dest) return NULL;
+        http_t *http = cupsConnectDest(dest, CUPS_DEST_FLAGS_DEVICE, 5000, NULL,
+                                       resource, sizeof(resource), NULL, NULL);
+        cupsFreeDests(1, dest);
+        if (!http) return NULL;
+        httpGetHostname(http, host, sizeof(host));
+        httpAssembleURI(HTTP_URI_CODING_ALL, uri, sizeof(uri), "ipp", NULL, host,
+                        httpAddrPort(httpGetAddress(http)), resource);
+        *printerURI = [NSString stringWithUTF8String:uri];
+        return http;
+    }
+
     if (httpSeparateURI(HTTP_URI_CODING_ALL, [deviceURI UTF8String],
                         scheme, sizeof(scheme), user, sizeof(user),
-                        host, sizeof(host), &port, resource, sizeof(resource)) < HTTP_URI_STATUS_OK
-        || (strcmp(scheme, "ipp") != 0 && strcmp(scheme, "ipps") != 0)) return nil;
-
-    http_t *http = httpConnect2(host, port, NULL, AF_UNSPEC,
-                                strcmp(scheme, "ipps") == 0 ? HTTP_ENCRYPTION_ALWAYS
-                                                            : HTTP_ENCRYPTION_IF_REQUESTED,
-                                1, 5000, NULL);
-    if (!http) return nil;
-    httpSetTimeout(http, 5.0, NULL, NULL);
+                        host, sizeof(host), &port, resource, sizeof(resource)) < HTTP_URI_STATUS_OK)
+        return NULL;
+    /* Most of those used over JetDirect or LPD also have IPP. */
+    if (strcmp(scheme, "socket") == 0 || strcmp(scheme, "lpd") == 0) {
+        snprintf(scheme, sizeof(scheme), "%s", "ipp");
+        snprintf(resource, sizeof(resource), "%s", "/ipp/print");
+        port = 631;
+    }
+    if (strcmp(scheme, "ipp") != 0 && strcmp(scheme, "ipps") != 0) return NULL;
 
     /* Without the user and the password that the address may have. */
     httpAssembleURI(HTTP_URI_CODING_ALL, uri, sizeof(uri), scheme, NULL, host, port, resource);
+    *printerURI = [NSString stringWithUTF8String:uri];
+    return httpConnect2(host, port, NULL, AF_UNSPEC,
+                        strcmp(scheme, "ipps") == 0 ? HTTP_ENCRYPTION_ALWAYS
+                                                    : HTTP_ENCRYPTION_IF_REQUESTED,
+                        1, 5000, NULL);
+}
+
+- (nullable NSString *)getPaperSizeOfDeviceURI:(NSString *)deviceURI
+{
+    NSString *uri  = nil;
+    http_t   *http = [self connectionToDeviceURI:deviceURI printerURI:&uri];
+    if (!http) return nil;
+    httpSetTimeout(http, 5.0, NULL, NULL);
+
+    char scheme[32], user[256], host[256], resource[1024];
+    int  port = 0;
+    httpSeparateURI(HTTP_URI_CODING_ALL, [uri UTF8String], scheme, sizeof(scheme),
+                    user, sizeof(user), host, sizeof(host), &port, resource, sizeof(resource));
     ipp_t *request = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
-    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri);
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL,
+                 [uri UTF8String]);
     /* Some printers, such as the HP LaserJet M1536dnf, give this one only along
      * with the rest. */
     ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_KEYWORD,

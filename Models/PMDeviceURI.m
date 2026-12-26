@@ -121,8 +121,15 @@ static NSString *PMTrim(NSString *text)
 {
     NSString *scheme = [[[PMTrim(uri) componentsSeparatedByString:@":"]
                             objectAtIndex:0] lowercaseString];
+    if ([self URIIsBonjour:uri]) return NO;
     return [@[ @"ipp", @"ipps", @"http", @"https", @"lpd", @"socket" ]
                containsObject:scheme];
+}
+
++ (BOOL)URIIsBonjour:(NSString *)uri
+{
+    return [[PMTrim(uri) lowercaseString] hasPrefix:@"dnssd:"]
+        || [[self hostOfURI:uri] rangeOfString:@"._tcp."].location != NSNotFound;
 }
 
 + (NSString *)URIWithHost:(NSString *)host

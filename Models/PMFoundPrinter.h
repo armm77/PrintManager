@@ -31,7 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
  *  no address. */
 + (nullable instancetype)printerWithDictionary:(NSDictionary *)dictionary;
 
-/** Where it is: its host, or "USB" or "DNSSD" for those without one. */
+/** Where it is: its host, or "USB" or "Bonjour" for those without one. */
 @property (nonatomic, readonly) NSString *place;
 
 /** A name for it that CUPS takes: "HP_LaserJet_M1536dnf_MFP". */

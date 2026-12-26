@@ -16,6 +16,7 @@
 #import "../Managers/PMPrinterManager.h"
 #import "../Managers/PMCUPSClient.h"
 #import "../Managers/PMSecurityManager.h"
+#import "../Models/PMDeviceURI.h"
 #import "../Models/PMPrinter.h"
 
 @interface PMPrintersController ()
@@ -261,8 +262,9 @@
     if (![uri length]) return NSLocalizedString(@"Local", @"Host of a local printer");
     NSURL    *url  = [NSURL URLWithString:uri];
     NSString *host = [url host];
-    if ([host length] > 0) return host;
-    if ([uri hasPrefix:@"dnssd://"])    return @"Bonjour";
+    /* That of "usb://" is the make, and that of "dnssd://" the printer. */
+    if ([host length] > 0 && [PMDeviceURI URINeedsHost:uri]) return host;
+    if ([PMDeviceURI URIIsBonjour:uri]) return @"Bonjour";
     if ([uri hasPrefix:@"usb://"])      return @"USB";
     if ([uri hasPrefix:@"parallel:"])
         return NSLocalizedString(@"Parallel", @"Host of a printer in the parallel port");

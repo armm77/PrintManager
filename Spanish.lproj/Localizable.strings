@@ -105,7 +105,6 @@
 "Unable to open the audit log file.\n\nPath:\n%@" = "No se ha podido abrir el archivo del registro.\n\nRuta:\n%@";
 "Unable to open the audit log folder.\n\nPath:\n%@" = "No se ha podido abrir la carpeta del registro.\n\nRuta:\n%@";
 "Unable to prepare the audit log directory." = "No se ha podido preparar la carpeta del registro.";
-"Unknown" = "Desconocida";
 "Waiting" = "En espera";
 "connecting" = "conectando";
 "cover open" = "tapa abierta";

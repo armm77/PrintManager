@@ -48,8 +48,12 @@ typedef NS_ENUM(NSInteger, PMProtocol) {
 /** What follows the host, with its first slash. */
 + (NSString *)queueOfURI:(nullable NSString *)uri;
 
-/** YES if the address is one of a network protocol, which needs a host. */
+/** YES if the address is one of a network protocol, with a host. */
 + (BOOL)URINeedsHost:(NSString *)uri;
+
+/** YES if what it has as host is the name of a printer in Bonjour, as in
+ *  "dnssd://HP%20Laser._ipp._tcp.local/". */
++ (BOOL)URIIsBonjour:(NSString *)uri;
 
 /** The address; empty if there is no host. */
 + (NSString *)URIWithHost:(NSString *)host

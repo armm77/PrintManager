@@ -116,8 +116,10 @@
     [self fillProtocolPopup:modifyCommunicationPopUpButton];
     [modifyCommunicationPopUpButton selectItemAtIndex:protocol];
 
-    NSString *host  = [PMDeviceURI hostOfURI:uri];
-    NSString *queue = [PMDeviceURI queueOfURI:uri];
+    /* Others, such as "usb://" and "dnssd://", only have the address. */
+    BOOL      hasHost = [PMDeviceURI URINeedsHost:uri];
+    NSString *host    = hasHost ? [PMDeviceURI hostOfURI:uri]  : @"";
+    NSString *queue   = hasHost ? [PMDeviceURI queueOfURI:uri] : @"";
     /* Without the first slash, which is added back on making the address. */
     if ([queue hasPrefix:@"/"]) queue = [queue substringFromIndex:1];
     [modifyHostNameTextField  setStringValue:host];
@@ -125,8 +127,7 @@
     [modifyQueuePathTextField setStringValue:queue];
     [modifyQueuePathTextField setEnabled:protocol != PMProtocolSocket];
     [modifyURITextField       setStringValue:uri];
-    [modifyIPAddressTextField setStringValue:[host length] > 0 ? host
-        : NSLocalizedString(@"Unknown", @"Unknown IP address")];
+    [modifyIPAddressTextField setStringValue:host];
 
     [modifyEnabledButton       setState:[printer isPaused]         ? NSOffState : NSOnState];
     [modifyAcceptingJobsButton setState:[printer isAcceptingJobs]  ? NSOnState : NSOffState];
@@ -170,11 +171,13 @@
     NSString *queue = [self textOfField:modifyQueuePathTextField];
     if (_URITyped && [uri length] > 0) return uri;
 
-    if ([host length] == 0) host = [PMDeviceURI hostOfURI:uri];
+    BOOL hasHost = [PMDeviceURI URINeedsHost:uri];
+    if ([host length] == 0 && hasHost) host = [PMDeviceURI hostOfURI:uri];
     if ([host length] == 0) return uri;
     if ([port length] == 0) port = [PMDeviceURI portOfURI:uri];
     if ([queue length] == 0)
-        queue = [_proposedQueue length] > 0 ? _proposedQueue : [PMDeviceURI queueOfURI:uri];
+        queue = [_proposedQueue length] > 0 ? _proposedQueue
+              : hasHost                     ? [PMDeviceURI queueOfURI:uri] : @"";
     return [PMDeviceURI URIWithHost:host port:port queue:queue
                            protocol:[modifyCommunicationPopUpButton indexOfSelectedItem]];
 }
