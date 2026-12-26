@@ -1,116 +1,69 @@
 # PrintManager
 
-GNUstep/NextSpace application for managing CUPS printers.
+A printer manager for [NEXTSPACE](https://github.com/trunkmaster/nextspace),
+after the one of OPENSTEP. It is a GNUstep front end for CUPS, for Linux and
+FreeBSD.
 
-## Architecture
+- List of printers with their state, updated on its own.
+- Create printers over IPP, JetDirect and the other protocols of CUPS, or with
+  any address, such as those of USB; modify and delete them.
+- Driver, paper size, resolution, two-sided printing and media source.
+- Print queue: state, owner, pages, paper and size of each job; pause, resume
+  and delete them.
+- [Test page](doc/TEST_PAGE.md) of its own.
+- Log of the administrative operations, and diagnostics.
+- In English and Spanish.
 
-The project follows a strict MVC pattern with four layers:
+It has two parts: the application, which any user runs, and `printmanagerd`, a
+small service that runs as root and makes the changes in CUPS.
 
+## Requirements
+
+- GNUstep with ARC (clang and libobjc2), as NEXTSPACE has, and libdispatch.
+- CUPS 2 and its development files.
+- `cups-filters`, to print text, images or PDF. The test page needs it only if
+  the printer does not take PostScript.
+
+On FreeBSD:
+
+```sh
+sudo pkg install cups cups-filters
+sudo sysrc cupsd_enable=YES
+sudo service cupsd start
 ```
-Controllers/
-  PrintManagerController      — App delegate, coordinator wiring, menu, security/audit UI
-  PMOperationCoordinator      — Authorisation gate + audit log, alert/spinner helpers
-  PMLocalization              — Translation of the windows and the menu, state texts
-  PMPrintersController        — Printers.gorm owner: printer list, toolbar, auto-refresh
-  PMQueueController           — Queue.gorm owner: print job list, pause/resume/delete
-  PMPrinterFormController     — What Create and Modify share: popups, checks, saving
-  PMCreatePrinterController   — CreatePrinter.gorm owner
-  PMModifyPrinterController   — ModifyPrinter.gorm owner
-  PMTableSetup                — Columns and scroll view of the tables
-
-Managers/
-  PMPrinterManager            — CUPS printer operations
-  PMQueueManager              — CUPS queue operations
-  PMSecurityManager           — Authorisation state (lpadmin membership, write availability)
-  PMAuditLogger               — Append-only operation log
-  PMDiagnosticsManager        — Environment and CUPS diagnostics
-  PMCUPSClient                — Direct access to CUPS through libcups
-  PMTestPage                  — The page to test a printer
-  PMModelCatalog              — List of drivers: built-in, saved and from CUPS
-  PMPrivilegedHelperClient    — Client proxy to printmanagerd over its Unix socket
-  PMHelperConnection          — Unix-domain-socket transport + JSON framing
-
-Models/
-  PMPrinter                   — Printer value object (NSCopying, isEqual:)
-  PMPrintJob                  — Print job value object (NSCopying, isEqual:)
-  PMDeviceURI                 — Takes apart and puts together printer addresses
-  PMDriver                    — A driver of the list: key, make and name
-  PMErrorDomain               — Centralized error domains and NS_ENUM codes
-
-Protocols/
-  PMPrinterManagerDelegate    — Notifications from PMPrinterManager
-  PMQueueManagerDelegate      — Notifications from PMQueueManager
-```
-
-## Privilege model
-
-PrintManager performs **no in-process privilege escalation**: there is no
-setuid helper, no `sudo`, and no `pkexec`. All administrative CUPS operations
-(create / modify / delete printers, pause / resume, sharing, defaults, test
-pages, job control) are dispatched to a single privileged backend:
-
-```
-PrintManager (user)                         printmanagerd (root)
-  PMPrinterManager / PMQueueManager
-        │  typed call
-        ▼
-  PMPrivilegedHelperClient
-        │  JSON request
-        ▼
-  PMHelperConnection  ───── Unix domain socket ─────▶  request validation
-                            cups.sock                        │
-                            mode 0660, root:lpadmin          ▼
-                                                        libcups (as root)
-```
-
-- **Authentication** — the daemon asks the kernel who is calling
-  (`SO_PEERCRED` on Linux, `getpeereid()` on FreeBSD) and only serves root and
-  the users in the **lpadmin** group. The socket itself is `root:lpadmin`,
-  mode `0660`.
-- **Validation** — every request is re-validated server-side (device-URI
-  scheme allow-list, option/printer-name sanitisation, type checks) before any
-  CUPS call. The client is never trusted.
-- **Audit** — each operation is recorded by `PMAuditLogger` (`mode=daemon`).
-- **Read operations** — listing printers/jobs and job control on a user's own
-  jobs go straight to libcups and need no privilege.
-
-The daemon lives under `Helpers/printmanagerd/`. See `Packaging/scripts/` for
-its install / verify / rollback scripts and `doc/SECURITY_READINESS.md` for the
-deployment checklist.
 
 ## Building
 
-```bash
+The application and the service are built separately. On FreeBSD use `gmake`
+instead of `make`:
+
+```sh
 make
-
-# Clean build
-make clean && make
-
-# Install
-make install
-```
-
-On FreeBSD use `gmake`, and install CUPS first with `pkg install cups`. Printing
-text, images or PDF also needs `cups-filters`; and so does the test page, which
-is PostScript, unless the printer takes PostScript.
-
-## Installing the daemon
-
-The app lists printers and jobs on its own, but needs the daemon to administer
-them. Build it, install it and check it with (`gmake` on FreeBSD):
-
-```bash
 make -C Helpers/printmanagerd
-sudo Packaging/scripts/printmanager-install-daemon.sh
 ```
 
-The script installs the program and its service, creates the `lpadmin` group if
-it does not exist and starts the daemon. Then add to that group whoever is to
-administer printers, who must log out and back in:
+After updating the sources, build both again and reinstall the service.
 
-```bash
+## Installing
+
+The application runs from where it is built, with
+`openapp ./PrintManager.app`, or can be installed with `sudo make install`.
+
+Without the service it lists printers and prints, but cannot administer them. To
+install it and let a user administer printers:
+
+```sh
+sudo Packaging/scripts/printmanager-install-daemon.sh
 sudo usermod -aG lpadmin USER         # Linux
 sudo pw groupmod lpadmin -m USER      # FreeBSD
+```
+
+The script creates the `lpadmin` group if it does not exist, and starts the
+service now and with the system. **The user must log out and back in**: sessions
+that were already open, those of `ssh` and `tmux` included, do not get the new
+group. Then, as that user:
+
+```sh
 Packaging/scripts/printmanager-verify-daemon.sh
 ```
 
@@ -120,49 +73,111 @@ Packaging/scripts/printmanager-verify-daemon.sh
 | Service | `/etc/systemd/system/printmanagerd.service` | `/usr/local/etc/rc.d/printmanagerd` |
 | Socket | `/run/printmanager/cups.sock` | `/var/run/printmanager/cups.sock` |
 | CUPS | `/etc/cups` | `/usr/local/etc/cups` |
+| Messages | `journalctl -u printmanagerd` | `grep printmanagerd /var/log/messages` |
 
 These paths are in `Helpers/printmanagerd/PMPlatform.h` for the code and in
-`Packaging/scripts/printmanager-platform.sh` for the scripts. On FreeBSD, CUPS
-must be enabled too: `sudo sysrc cupsd_enable=YES && sudo service cupsd start`.
+`Packaging/scripts/printmanager-platform.sh` for the scripts.
 
-`printmanager-rollback-daemon.sh` stops the daemon, and with `--remove` it also
-uninstalls it.
+To stop the service, or to uninstall it:
 
-The daemon backend is always built; there are no
-privilege-backend build profiles. Rollback of the security migration is via
-git (tag `pre-legacy-removal`), not a build flag.
+```sh
+sudo Packaging/scripts/printmanager-rollback-daemon.sh
+sudo Packaging/scripts/printmanager-rollback-daemon.sh --remove
+```
 
-## GORM File Owners
+## Creating a printer
 
-| File | Owner class |
-|------|------------|
-| `PrintManager.gorm` | `PrintManagerController` |
-| `Printers.gorm` | `PMPrintersController` |
-| `Queue.gorm` | `PMQueueController` |
-| `CreatePrinter.gorm` | `PMCreatePrinterController` |
-| `ModifyPrinter.gorm` | `PMModifyPrinterController` |
+- **Name** — CUPS does not take spaces in it: "HP Laser" becomes `HP_Laser`, and
+  the name as typed is kept as the description if that is empty.
+- **Model** — for a PostScript printer, "Generic PostScript Printer" is enough.
+- **Paper Size** — "Automatic" asks the printer, over IPP. With other protocols,
+  or if the printer does not answer, it is that of the driver, almost always
+  Letter: choose it by hand.
 
-## Languages
+## Security
 
-Each window has a single `.gorm` file, in English, in `Resources/`. Its texts are
-translated when it is loaded, with `<Language>.lproj/Windows.strings`; those of the
-code are in `Localizable.strings`. To add a language, create its `.lproj` folder with
-both files and add it to `PrintManager_LANGUAGES` in the `GNUmakefile`.
+The application never gains privileges: there is no setuid program, `sudo` nor
+`pkexec`. It reads from CUPS, prints and handles the jobs directly, as the user
+who runs it; what needs an administrator it asks of `printmanagerd`:
 
-The replies of `printmanagerd`, the diagnostics and the names of the drivers are not
-translated.
+```
+PrintManager (user)                              printmanagerd (root)
+  PMPrinterManager
+  PMPrivilegedHelperClient
+  PMHelperConnection ── JSON, Unix socket ──▶  who is calling?
+                        root:lpadmin, 0660     is the request valid?
+                                               libcups
+```
 
-## Memory Management
+- **Who is calling** — the kernel says it (`SO_PEERCRED` on Linux,
+  `getpeereid()` on FreeBSD). Only root and the users of `lpadmin` are served.
+- **Validation** — the service checks every request again: names, addresses,
+  types and options.
+- **Log** — the application writes the operations in
+  `~/Library/Logs/PrintManager/admin-operations.log`; they can be seen in the
+  Security menu.
 
-The code uses ARC (`-fobjc-arc`) and cannot be built without it.
+## Source code
 
-## Key Design Decisions
+Objective-C with ARC, organized as MVC.
 
-- **Single privileged backend** — all writes go through `printmanagerd`; no
-  setuid binary, no sudo/pkexec, one authorisation and validation point.
-- **No subprocesses** — `PMCUPSClient` talks to CUPS through libcups: neither `lpstat` nor `lpinfo` are run.
-- **Driver options in the PPD** — paper size, resolution, two-sided and media source are written as defaults of the printer's PPD, as `lpadmin` does, and also in `lpoptions`.
-- **Async driver loading** — the list of drivers is refreshed on a background thread and kept in a cache.
-- **Auto-refresh** — `PMPrintersController` polls CUPS every 3 seconds on a background thread, updating only the NSTableView when the list changes.
-- **Delegate pattern** — Both managers notify via formal protocols (`PMPrinterManagerDelegate`, `PMQueueManagerDelegate`) instead of returning data synchronously.
-- **Centralized errors** — All NSError domains and codes are defined in `PMErrorDomain.h`.
+```
+Controllers/
+  PrintManagerController      Application delegate: menu, security and log
+  PMOperationCoordinator      Permission and log of each operation, alerts
+  PMPrintersController        Printers window
+  PMQueueController           Queue window
+  PMPrinterFormController     What Create and Modify share
+  PMCreatePrinterController   Create window
+  PMModifyPrinterController   Modify window
+  PMTableSetup                Columns of the tables
+  PMLocalization              Translation of the windows and the states
+
+Managers/
+  PMCUPSClient                Access to CUPS, through libcups
+  PMPrinterManager            Operations on printers
+  PMQueueManager              Operations on jobs
+  PMModelCatalog              List of drivers, kept in a cache
+  PMTestPage                  Test page
+  PMPrivilegedHelperClient    Requests to printmanagerd
+  PMHelperConnection          Its socket
+  PMSecurityManager           Whether the user can administer printers
+  PMAuditLogger               Log of operations
+  PMDiagnosticsManager        Diagnostics
+
+Models/
+  PMPrinter, PMPrintJob       A printer and a job
+  PMDeviceURI                 Address of a printer
+  PMDriver, PMPaperSize       A driver and a paper size
+  PMErrorDomain               Error codes
+
+Helpers/printmanagerd/        The service
+Packaging/scripts/            Its installation, check and tests
+Resources/                    Windows (.gorm), images and test page
+```
+
+- CUPS is always used through libcups: no commands such as `lpstat` are run.
+- What takes time goes in the background. The printer list is refreshed every 3
+  seconds, and the table changes only if the list does.
+- The options of the driver are written as defaults of the printer's PPD, as
+  `lpadmin` does, and also in `lpoptions`.
+
+### Windows and languages
+
+Each window is a single `.gorm` file in English, whose owner is the controller of
+the same name. Its texts are translated when it is loaded, with
+`<Language>.lproj/Windows.strings`; those of the code are in
+`Localizable.strings`. To add a language, create its `.lproj` folder with both
+files and add it to `PrintManager_LANGUAGES` in the `GNUmakefile`. The replies of
+`printmanagerd`, the diagnostics and the names of the drivers are not translated.
+
+### Tests
+
+With the service running, as a user of `lpadmin`, `make test-security` tests it.
+It creates a printer in CUPS, makes it the default one and deletes it: choose
+your default printer again afterwards.
+
+## License
+
+GNU General Public License, version 2 or later: see [LICENSE](LICENSE).
+Copyright (C) 2020-2026 Andres Morales.

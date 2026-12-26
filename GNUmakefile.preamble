@@ -24,7 +24,7 @@ ADDITIONAL_OBJCFLAGS += -fobjc-arc
 #
 # The former build switches (enable_cups_writes, cups_privilege=sudo|pkexec,
 # enable_helper_backend, use_daemon=no) were removed in the security
-# migration. Rollback is via git (tag: pre-legacy-removal), not a build flag.
+# migration.
 
 
 # GCD (libdispatch) — enables dispatch_async, dispatch_once, dispatch_get_main_queue.
