@@ -152,8 +152,10 @@ static NSString *PMStringOf(ipp_attribute_t *attr)
             [printer setState:@"idle"];
         }
 
-        if (strcmp(name, "printer-name") == 0)
+        if (strcmp(name, "printer-name") == 0) {
             [printer setName:PMStringOf(attr)];
+            [printer setDisplayName:[printer name]];
+        }
         else if (strcmp(name, "printer-state") == 0) {
             int state = ippGetInteger(attr, 0);
             [printer setPaused:(state == IPP_PSTATE_STOPPED)];
